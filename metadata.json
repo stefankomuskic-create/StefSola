@@ -1,0 +1,6 @@
+{
+  "name": "AlpinŠola — Vodenje smučarske šole",
+  "description": "Offline-first mobilna in spletna aplikacija za vodenje smučarske šole z Google Preglednico (Apps Script API), predajo otrok na snegu, check-in/out nadzorom in SOS podporo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

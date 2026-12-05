@@ -1,0 +1,502 @@
+import React, { useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  CloudUpload,
+  Code2,
+  Copy,
+  Database,
+  Download,
+  RefreshCw,
+  Smartphone,
+} from 'lucide-react';
+import { GAS_CODE_SOURCE, GOOGLE_SHEETS_SCHEMA } from '../data/gasTemplate';
+import { DICTIONARY } from '../data/i18n';
+import type { Language, OfflineQueueItem, SchoolConfig } from '../types/skiSchool';
+import { formatTimestampDDMM } from '../utils/dateFormat';
+
+interface SheetsAndApkHubProps {
+  config: SchoolConfig;
+  queue: OfflineQueueItem[];
+  isSyncing: boolean;
+  isEffectivelyOnline: boolean;
+  lastSyncedAt: string | null;
+  lang: Language;
+  onSaveConfig: (next: SchoolConfig) => void;
+  onSyncNow: () => void;
+}
+
+export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
+  config,
+  queue,
+  isSyncing,
+  isEffectivelyOnline,
+  lastSyncedAt,
+  lang,
+  onSaveConfig,
+  onSyncNow,
+}) => {
+  const t = DICTIONARY[lang];
+  const [gasUrl, setGasUrl] = useState(config.gasWebAppUrl);
+  const [secret, setSecret] = useState(config.appSecret);
+  const [managerPhone, setManagerPhone] = useState(config.managerPhone);
+  const [rescuePhone, setRescuePhone] = useState(config.rescuePhone);
+  const [resortName, setResortName] = useState(config.resortName);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [activeTab, setActiveTab] = useState<'guide' | 'connect' | 'schema' | 'code' | 'apk'>('guide');
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveConfig({
+      ...config,
+      gasWebAppUrl: gasUrl.trim(),
+      appSecret: secret.trim(),
+      managerPhone: managerPhone.trim(),
+      rescuePhone: rescuePhone.trim(),
+      resortName: resortName.trim() || 'Kranjska Gora',
+    });
+    setTimeout(() => onSyncNow(), 80);
+  };
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(GAS_CODE_SOURCE);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  const handleDownloadCode = () => {
+    const blob = new Blob([GAS_CODE_SOURCE], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Code.gs';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0B1B2B] tracking-tight">
+          {t.sheetsAndApk}
+        </h1>
+        <p className="text-sm text-slate-600 mt-1">
+          {config.gasWebAppUrl.trim() ? t.connectedModeNotice : t.demoModeNotice}
+        </p>
+      </div>
+
+      {/* Section Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {(
+          [
+            ['guide', lang === 'sl' ? 'Navodila Google Sheets' : 'Google Sheets Guide', BookOpen],
+            ['connect', lang === 'sl' ? 'Povezava in čakalna vrsta' : 'Connection & Queue', CloudUpload],
+            ['schema', lang === 'sl' ? 'Struktura stolpcev' : 'Sheet Columns', Database],
+            ['code', 'Google Apps Script (Code.gs)', Code2],
+            ['apk', lang === 'sl' ? 'Android .APK' : 'Android .APK', Smartphone],
+          ] as const
+        ).map(([key, label, Icon]) => {
+          const active = activeTab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveTab(key)}
+              className={`min-h-[46px] px-4 rounded-xl text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0 ${
+                active
+                  ? 'bg-[#0B1B2B] text-white'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:border-slate-300'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'guide' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+            <h2 className="text-lg font-extrabold text-[#0B1B2B]">
+              {lang === 'sl'
+                ? 'Način 1: Hiter uvoz učencev iz Google Sheets (brez skripte)'
+                : 'Method 1: Quick Student Import from Google Sheets (No Script)'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              {lang === 'sl'
+                ? 'Idealno za dnevni ali tedenski uvoz prijav iz vaše obstoječe Google Preglednice v seznam nerazporejenih otrok.'
+                : 'Ideal for daily or weekly imports from an existing Google Sheet into the unassigned student pool.'}
+            </p>
+            <ol className="space-y-2.5 text-sm text-slate-700 list-decimal pl-5 leading-relaxed">
+              <li>
+                {lang === 'sl'
+                  ? 'V Google Preglednici pripravite stolpce v vrstnem redu: Ime_Priimek | Starost | Nivo | Ime_Starsa | Telefon | Termin | Od (DD MM) | Do (DD MM) | Opomba | Cena € | Plačano (DA/NE). Če nivoja še ne poznate, pustite prazno ali vpišite "Neznan".'
+                  : 'Prepare columns in Google Sheets: Full_Name | Age | Level | Parent | Phone | Slot | Start (DD MM) | End (DD MM) | Note | Price € | Paid (YES/NO). Leave Level blank or "Unknown" if not yet assessed.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Možnost A (povezava): V Google Sheets kliknite Deli (Share) → Splošni dostop: "Vsakdo s povezavo (Ogledovalec)", kopirajte URL preglednice, v Pregledu pisarne kliknite "Uvoz otrok" in prilepite povezavo.'
+                  : 'Option A (URL): Click Share → General access: "Anyone with the link (Viewer)", copy the URL, click "Import Students" in Manager Overview, and paste the link.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Možnost B (brez javnega deljenja): V Google Sheets samo označite vrstice otrok, pritisnite Ctrl+C in v oknu "Uvoz otrok" prilepite neposredno (Ctrl+V).'
+                  : 'Option B (private sheet): Select rows in Google Sheets, press Ctrl+C, and paste directly (Ctrl+V) in the "Import Students" modal.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'ŠtefŠola samodejno preveri duplikate po imenu ali telefonu starša in predlaga Združitev (Merge), ki ohrani učitelja in zgodovino ter dopolni nove datume ali nivo.'
+                  : 'ŠtefŠola automatically checks for duplicates by name or parent phone and suggests Merge to preserve instructor/history while updating dates or level.'}
+              </li>
+            </ol>
+          </section>
+
+          <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+            <h2 className="text-lg font-extrabold text-[#0B1B2B]">
+              {lang === 'sl'
+                ? 'Način 2: Dvosmerna sinhronizacija v realnem času (Apps Script)'
+                : 'Method 2: Real-Time 2-Way Sync (Apps Script Web App)'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              {lang === 'sl'
+                ? 'Vse predaje otrok, prevzemi, oddaje, gotovinska plačila in ure učiteljev se samodejno zapisujejo v 4 zavihke Google Preglednice (tudi po vrnitvi iz offline načina).'
+                : 'All handovers, check-ins/outs, cash payments, and schedules automatically sync into 4 Google Sheet tabs (including offline queue flush).'}
+            </p>
+            <ol className="space-y-2.5 text-sm text-slate-700 list-decimal pl-5 leading-relaxed">
+              <li>
+                {lang === 'sl'
+                  ? 'Ustvarite novo Google Preglednico in odprite Razširitve → Apps Script.'
+                  : 'Create a new Google Sheet and open Extensions → Apps Script.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Iz zavihka "Google Apps Script (Code.gs)" kopirajte celotno kodo v Code.gs in shranite.'
+                  : 'Copy the entire script from the "Google Apps Script (Code.gs)" tab into Code.gs and save.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Kliknite Uvedi (Deploy) → Nova uvedba → Spletna aplikacija (Web App): Izvedi kot "Jaz (Me)", Dostop "Kdorkoli (Anyone)".'
+                  : 'Click Deploy → New deployment → Web app: Execute as "Me", Who has access "Anyone".'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Enkrat odprite pridobljeni URL s pripono ?action=init — skript bo sam ustvaril vse 4 zavihke (Otroci, Uporabniki, Trenutno_Stanje, Zgodovina_Dogodkov).'
+                  : 'Open the deployed URL once with ?action=init appended to auto-create all 4 formatted tabs.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Kopirajte Web App URL v zavihek "Povezava in čakalna vrsta" ter kliknite Shrani in preizkusi povezavo.'
+                  : 'Paste the Web App URL into the "Connection & Queue" tab and click Save & Test Connection.'}
+              </li>
+            </ol>
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'connect' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form
+            onSubmit={handleSave}
+            className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4"
+          >
+            <h2 className="text-lg font-extrabold text-[#0B1B2B]">
+              {t.gasConnectionTitle}
+            </h2>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                {t.gasUrlLabel}
+              </label>
+              <input
+                type="url"
+                value={gasUrl}
+                onChange={(e) => setGasUrl(e.target.value)}
+                placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 font-mono text-xs text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {t.gasSecretLabel}
+                </label>
+                <input
+                  type="password"
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  placeholder="APP_SECRET"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 font-mono text-sm text-[#0B1B2B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {lang === 'sl' ? 'Smučišče / baza' : 'Ski Resort Name'}
+                </label>
+                <input
+                  type="text"
+                  value={resortName}
+                  onChange={(e) => setResortName(e.target.value)}
+                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 text-sm text-[#0B1B2B]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {t.callManager} (SOS)
+                </label>
+                <input
+                  type="tel"
+                  value={managerPhone}
+                  onChange={(e) => setManagerPhone(e.target.value)}
+                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 font-mono text-sm text-[#0B1B2B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {t.callRescue} (SOS)
+                </label>
+                <input
+                  type="tel"
+                  value={rescuePhone}
+                  onChange={(e) => setRescuePhone(e.target.value)}
+                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 font-mono text-sm text-[#0B1B2B]"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSyncing}
+              className="w-full sm:w-auto min-h-[50px] px-6 rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] inline-flex items-center justify-center gap-2 transition disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>{t.saveAndTestConnection}</span>
+            </button>
+          </form>
+
+          {/* Offline Queue Card */}
+          <div className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 flex flex-col justify-between gap-4">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-extrabold text-[#0B1B2B]">
+                  {t.queueSectionTitle}
+                </h2>
+                <span className="font-mono tabular-nums text-sm font-bold text-[#EA580C]">
+                  {queue.length}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-1">
+                {lang === 'sl' ? 'Zadnja sinhronizacija:' : 'Last synced:'}{' '}
+                <span className="font-mono tabular-nums text-slate-700">
+                  {lastSyncedAt ? formatTimestampDDMM(lastSyncedAt) : '—'}
+                </span>
+              </p>
+
+              {queue.length === 0 ? (
+                <div className="mt-5 rounded-xl bg-slate-50 border border-slate-200 p-4 text-sm text-slate-600">
+                  {lang === 'sl'
+                    ? 'Vse lokalne akcije so sinhronizirane. Preizkusite gumb "Simuliraj brez signala" v zgornji vrstici za test offline predaje.'
+                    : 'All local actions are synced. Use "Simulate No Signal" in the top bar to test offline handovers.'}
+                </div>
+              ) : (
+                <ul className="mt-4 divide-y divide-slate-100 border-t border-slate-100 max-h-64 overflow-y-auto">
+                  {queue.map((item) => (
+                    <li key={item.id} className="py-2.5 text-sm">
+                      <div className="font-semibold text-[#0B1B2B]">
+                        {lang === 'sl' ? item.summarySl : item.summaryEn}
+                      </div>
+                      <div className="font-mono text-xs text-slate-400 mt-0.5 tabular-nums">
+                        {formatTimestampDDMM(item.createdAt)} · {item.action}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onSyncNow}
+              disabled={!isEffectivelyOnline || isSyncing}
+              className="w-full min-h-[48px] rounded-xl bg-[#0B1B2B] text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-40 transition"
+            >
+              {isSyncing ? t.syncing : t.flushQueueNow}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'schema' && (
+        <div className="space-y-6">
+          {GOOGLE_SHEETS_SCHEMA.map((tab) => (
+            <section
+              key={tab.tabName}
+              className="rounded-2xl bg-white border border-slate-200 overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h2 className="text-base font-extrabold font-mono text-[#0B1B2B]">
+                  {tab.tabName}
+                </h2>
+                <p className="text-xs text-slate-600">
+                  {lang === 'sl' ? tab.purposeSl : tab.purposeEn}
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-xs font-bold text-slate-500">
+                      <th className="py-2.5 px-4">
+                        {lang === 'sl' ? 'Stolpec (1. vrstica)' : 'Column Header (Row 1)'}
+                      </th>
+                      <th className="py-2.5 px-4">
+                        {lang === 'sl' ? 'Primer zapisa' : 'Example Value'}
+                      </th>
+                      <th className="py-2.5 px-4">
+                        {lang === 'sl' ? 'Opis' : 'Description'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {tab.columns.map((col) => (
+                      <tr key={col.column}>
+                        <td className="py-2.5 px-4 font-mono text-xs font-bold text-[#0B1B2B] whitespace-nowrap">
+                          {col.column}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-xs text-[#EA580C] whitespace-nowrap">
+                          {col.example}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs text-slate-600">
+                          {lang === 'sl' ? col.descriptionSl : col.descriptionEn}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {activeTab === 'code' && (
+        <div className="rounded-2xl bg-[#0B1B2B] text-slate-100 border border-slate-800 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="font-mono text-sm font-bold text-white">
+                google-apps-script/Code.gs
+              </div>
+              <div className="text-xs text-slate-400">
+                {lang === 'sl'
+                  ? 'GET (?action=sync, ?action=init) + POST (handover, checkin, checkout, batch_sync z LockService)'
+                  : 'GET (?action=sync, ?action=init) + POST (handover, checkin, checkout, batch_sync with LockService)'}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white inline-flex items-center gap-2"
+              >
+                {copiedCode ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedCode ? t.copied : t.copyCode}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadCode}
+                className="min-h-[44px] px-4 rounded-xl bg-[#EA580C] hover:bg-[#C2410C] text-xs font-bold text-white inline-flex items-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                <span>{t.downloadCodeGs}</span>
+              </button>
+            </div>
+          </div>
+
+          <pre className="p-5 text-xs font-mono leading-relaxed overflow-x-auto max-h-[540px] text-slate-200">
+            <code>{GAS_CODE_SOURCE}</code>
+          </pre>
+        </div>
+      )}
+
+      {activeTab === 'apk' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+            <h2 className="text-lg font-extrabold text-[#0B1B2B]">
+              {lang === 'sl'
+                ? '1. Objava Google Apps Script kot Web App'
+                : '1. Publish Google Apps Script as Web App'}
+            </h2>
+            <ol className="space-y-3 text-sm text-slate-700 list-decimal pl-5 leading-relaxed">
+              <li>
+                {lang === 'sl'
+                  ? 'Odprite novo Google Preglednico in kliknite Razširitve → Apps Script.'
+                  : 'Open a new Google Sheet and navigate to Extensions → Apps Script.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Zamenjajte vsebino datoteke Code.gs s kodo iz zavihka "Google Apps Script (Code.gs)" in shranite.'
+                  : 'Replace Code.gs contents with the script from the Code.gs tab and save.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Opcijsko v Nastavitve projekta → Lastnosti skripta dodajte ključ APP_SECRET za dodatno zaščito API-ja.'
+                  : 'Optionally add APP_SECRET in Project Settings → Script Properties for API protection.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Kliknite Uvedi (Deploy) → Nova uvedba → Spletna aplikacija (Web App). Nastavite: Izvedi kot: Jaz (Me) in Dostop: Kdorkoli (Anyone).'
+                  : 'Click Deploy → New deployment → Web app. Set Execute as: Me and Who has access: Anyone.'}
+              </li>
+              <li>
+                {lang === 'sl'
+                  ? 'Odprite pridobljeni URL s pripono ?action=init, da skript samodejno ustvari vse 4 zavihke z oblikovanimi glavami, nato URL prilepite v zavihek Povezava.'
+                  : 'Visit the URL with ?action=init once to auto-create all 4 formatted tabs, then paste the URL into the Connection tab.'}
+              </li>
+            </ol>
+          </section>
+
+          <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+            <h2 className="text-lg font-extrabold text-[#0B1B2B]">
+              {lang === 'sl'
+                ? '2. Prevajanje projekta v Android .APK (Capacitor)'
+                : '2. Build Android .APK Package (Capacitor)'}
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {lang === 'sl'
+                ? 'Projekt že vsebuje capacitor.config.ts (si.stefsola.app) in deluje tudi neposredno kot namestljiva offline PWA aplikacija na Androidu.'
+                : 'This repository already includes capacitor.config.ts (si.stefsola.app) and works immediately as an installable offline Android PWA.'}
+            </p>
+            <pre className="rounded-xl bg-[#0B1B2B] text-slate-100 p-4 text-xs font-mono overflow-x-auto leading-relaxed">
+{`# 1. Namestitev Capacitor za Android
+npm install @capacitor/core @capacitor/cli @capacitor/android
+
+# 2. Produkcijski build spletne aplikacije
+npm run build
+
+# 3. Dodajanje Android projekta in sinhronizacija
+npx cap add android
+npx cap sync android
+
+# 4. Prevajanje končne .apk datoteke (Debug ali Release)
+cd android && ./gradlew assembleDebug
+# APK lokacija: android/app/build/outputs/apk/debug/app-debug.apk`}
+            </pre>
+            <p className="text-xs text-slate-500">
+              {lang === 'sl'
+                ? 'Za podpisani produkcijski .apk odprite projekt z "npx cap open android" v Android Studio → Build → Generate Signed App Bundle / APK.'
+                : 'For a signed release .apk, open in Android Studio via "npx cap open android" → Build → Generate Signed APK.'}
+            </p>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+};
