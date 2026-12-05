@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { UserPlus, X } from 'lucide-react';
 import {
   DICTIONARY,
@@ -8,11 +8,27 @@ import {
   translateSkillLevel,
 } from '../data/i18n';
 import { estimateDefaultPriceEur, getTodayIsoDate } from '../services/offlineStore';
-import type { ChildRecord, Language, ScheduleSlot, SkillLevel, UserAccount } from '../types/skiSchool';
-import { formatDateDDMM } from '../utils/dateFormat';
+import type {
+  ChildRecord,
+  InstructorProjectAssignment,
+  Language,
+  ScheduleSlot,
+  SkillLevel,
+  SkiProject,
+  UserAccount,
+} from '../types/skiSchool';
+import {
+  calculateAgeFromBirthDate,
+  formatBirthDate,
+  formatDateDDMM,
+  formatDateRangeDDMM,
+} from '../utils/dateFormat';
+import { checkChildInstructorEligibility } from '../utils/projectRules';
 
 interface AddEditChildModalProps {
   instructors: UserAccount[];
+  projects: SkiProject[];
+  assignments: InstructorProjectAssignment[];
   lang: Language;
   onClose: () => void;
   onSave: (child: Omit<ChildRecord, 'id' | 'checkInTime' | 'checkOutTime' | 'lastUpdated' | 'status'>) => void;
@@ -20,34 +36,73 @@ interface AddEditChildModalProps {
 
 export const AddEditChildModal: React.FC<AddEditChildModalProps> = ({
   instructors,
+  projects,
+  assignments,
   lang,
   onClose,
   onSave,
 }) => {
   const t = DICTIONARY[lang];
-  const activeInstructors = instructors.filter((u) => u.active && u.role === 'UCITELJ');
-  const firstInst = activeInstructors[0];
-  const today = getTodayIsoDate();
+  const activeInstructors = useMemo(
+    () => instructors.filter((u) => u.active && u.role === 'UCITELJ'),
+    [instructors],
+  );
+  const defaultProject = projects[0];
+  const today = defaultProject?.startDate || getTodayIsoDate();
 
+  const [projectId, setProjectId] = useState(defaultProject?.id || 'PRJ-KG');
   const [fullName, setFullName] = useState('');
-  const [age, setAge] = useState('7');
+  const [birthDate, setBirthDate] = useState('2019-04-15');
+  const [age, setAge] = useState(() => String(calculateAgeFromBirthDate('2019-04-15', 7)));
   const [groupName, setGroupName] = useState('Medvedki A');
   const [parentName, setParentName] = useState('');
   const [parentPhone, setParentPhone] = useState('+386');
   const [secondaryPhone, setSecondaryPhone] = useState('');
-  const [instructorId, setInstructorId] = useState(firstInst?.id || '');
+  const [instructorId, setInstructorId] = useState('');
   const [skillLevel, setSkillLevel] = useState<SkillLevel>('Začetnik');
   const [medicalNote, setMedicalNote] = useState('');
   const [chairliftEscort, setChairliftEscort] = useState(false);
   const [rentalEquipment, setRentalEquipment] = useState(false);
   const [startDate, setStartDate] = useState(today);
-  const [endDate, setEndDate] = useState(today);
+  const [endDate, setEndDate] = useState(defaultProject?.endDate || today);
   const [scheduleSlot, setScheduleSlot] = useState<ScheduleSlot>('CEL_DAN');
   const [startTime, setStartTime] = useState('09:00');
   const [endTime, setEndTime] = useState('15:00');
   const [paid, setPaid] = useState(true);
   const [hasSkiPass, setHasSkiPass] = useState(true);
   const [priceEur, setPriceEur] = useState('180');
+
+  const selectedProject = projects.find((p) => p.id === projectId);
+
+  // Location-aware instructor eligibility preview
+  const evaluatedInstructors = useMemo(() => {
+    const mockChild = {
+      projectId,
+      startDate,
+      endDate: endDate < startDate ? startDate : endDate,
+    } as ChildRecord;
+    return activeInstructors.map((inst) => ({
+      inst,
+      eligibility: checkChildInstructorEligibility(mockChild, inst, projects, assignments),
+    }));
+  }, [activeInstructors, projectId, startDate, endDate, projects, assignments]);
+
+  const handleProjectChange = (nextProjectId: string) => {
+    setProjectId(nextProjectId);
+    const proj = projects.find((p) => p.id === nextProjectId);
+    if (proj) {
+      setStartDate(proj.startDate);
+      setEndDate(proj.endDate);
+    }
+    setInstructorId(''); // Reset instructor so we never keep a wrong-location instructor!
+  };
+
+  const handleBirthDateChange = (val: string) => {
+    setBirthDate(val);
+    if (val) {
+      setAge(String(calculateAgeFromBirthDate(val, Number(age) || 7)));
+    }
+  };
 
   const handleSelectSlot = (slot: ScheduleSlot) => {
     setScheduleSlot(slot);
@@ -58,12 +113,19 @@ export const AddEditChildModal: React.FC<AddEditChildModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const inst = activeInstructors.find((u) => u.id === instructorId);
     if (!fullName.trim()) return;
+    const validEntry = evaluatedInstructors.find(
+      (item) => item.inst.id === instructorId && item.eligibility.allowed,
+    );
+    const inst = validEntry?.inst;
+
     onSave({
       fullName: fullName.trim(),
       age: Number(age) || 6,
-      groupName: inst?.groupName || groupName.trim() || (lang === 'sl' ? 'Čaka razporeditev' : 'Unassigned'),
+      birthDate: birthDate || '2019-05-15',
+      projectId,
+      groupName:
+        inst?.groupName || groupName.trim() || (lang === 'sl' ? 'Čaka razporeditev' : 'Unassigned'),
       parentName: parentName.trim(),
       parentPhone: parentPhone.trim(),
       secondaryPhone: secondaryPhone.trim(),
@@ -74,7 +136,9 @@ export const AddEditChildModal: React.FC<AddEditChildModalProps> = ({
       diplomaNote: '',
       currentInstructorId: inst?.id || '',
       currentInstructorName: inst?.fullName || '',
-      slopeLocation: inst?.currentSlope || 'Recepcija',
+      slopeLocation:
+        inst?.currentSlope ||
+        `Recepcija (${selectedProject?.location || 'Kranjska Gora'})`,
       startDate,
       endDate: endDate < startDate ? startDate : endDate,
       scheduleSlot,
@@ -110,8 +174,26 @@ export const AddEditChildModal: React.FC<AddEditChildModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {/* Project Selection */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              {lang === 'sl' ? 'Projekt in lokacija' : 'Project & Location'}
+            </label>
+            <select
+              value={projectId}
+              onChange={(e) => handleProjectChange(e.target.value)}
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 bg-orange-50/40 text-sm font-bold text-[#0B1B2B]"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} — {p.location} ({formatDateRangeDDMM(p.startDate, p.endDate)})
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-3">
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 {t.childFormFullName}
               </label>
@@ -124,6 +206,20 @@ export const AddEditChildModal: React.FC<AddEditChildModalProps> = ({
                 className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 text-sm text-[#0B1B2B]"
               />
             </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                {lang === 'sl' ? 'Datum rojstva' : 'Birth Date'} ({formatBirthDate(birthDate)})
+              </label>
+              <input
+                type="date"
+                required
+                value={birthDate}
+                onChange={(e) => handleBirthDateChange(e.target.value)}
+                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 font-mono text-xs text-[#0B1B2B]"
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 {t.childFormAge}
@@ -222,7 +318,7 @@ export const AddEditChildModal: React.FC<AddEditChildModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                {t.childFormInstructor}
+                {t.childFormInstructor} ({selectedProject?.location || ''})
               </label>
               <select
                 value={instructorId}
@@ -232,9 +328,11 @@ export const AddEditChildModal: React.FC<AddEditChildModalProps> = ({
                 <option value="">
                   {lang === 'sl' ? '— Nerazporejen (kasneje) —' : '— Unassigned (later) —'}
                 </option>
-                {activeInstructors.map((inst) => (
-                  <option key={inst.id} value={inst.id}>
-                    {inst.fullName} ({inst.groupLevel || '—'} · {inst.currentSlope})
+                {evaluatedInstructors.map(({ inst, eligibility }) => (
+                  <option key={inst.id} value={inst.id} disabled={!eligibility.allowed}>
+                    {eligibility.allowed
+                      ? `${inst.fullName} (${inst.groupLevel || '—'})`
+                      : `🔒 ${inst.fullName} — ${lang === 'sl' ? 'napačna lokacija' : 'wrong location'}`}
                   </option>
                 ))}
               </select>

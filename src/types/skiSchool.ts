@@ -12,6 +12,23 @@ export type ScheduleSlot = 'CEL_DAN' | 'DOPOLDAN' | 'POPOLDAN' | 'PO_URAH';
 
 export type PaymentMethod = 'GOTOVINA' | 'KARTICA' | 'NAKAZILO' | 'NEPLACANO';
 
+export interface SkiProject {
+  id: string;
+  name: string; // npr. "Šola Kranjska Gora", "Šola Golte", "Zimovanje februar"
+  location: string; // npr. "Kranjska Gora", "Golte", "Krvavec"
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  notes?: string;
+}
+
+export interface InstructorProjectAssignment {
+  id: string;
+  instructorId: string;
+  projectId: string;
+  location: string;
+  dates: string[]; // Seznam ISO datumov (YYYY-MM-DD), ko je učitelj na tej lokaciji/projektu
+}
+
 export interface UserAccount {
   id: string;
   username: string;
@@ -31,6 +48,8 @@ export interface ChildRecord {
   id: string;
   fullName: string;
   age: number;
+  birthDate: string; // YYYY-MM-DD (npr. 2019-03-14 -> prikazano 14mar 2019)
+  projectId: string; // Povezava na SkiProject (določa dovoljeno lokacijo učiteljev)
   parentName: string;
   parentPhone: string;
   secondaryPhone: string;
@@ -48,8 +67,8 @@ export interface ChildRecord {
   checkOutTime: string;
   lastUpdated: string;
   // Koledar in termini otroka
-  startDate: string; // YYYY-MM-DD (prikazano kot DD MM)
-  endDate: string; // YYYY-MM-DD (prikazano kot DD MM)
+  startDate: string; // YYYY-MM-DD (prikazano kot DDdec, DDjan)
+  endDate: string; // YYYY-MM-DD (prikazano kot DDdec, DDjan)
   scheduleSlot: ScheduleSlot;
   startTime: string; // HH:mm
   endTime: string; // HH:mm
@@ -89,7 +108,9 @@ export interface OfflineQueueItem {
     | 'upsert_child'
     | 'upsert_user'
     | 'import_children'
-    | 'cash_payment';
+    | 'cash_payment'
+    | 'upsert_project'
+    | 'upsert_assignment';
   payload: Record<string, unknown>;
   createdAt: string;
   summarySl: string;
@@ -106,6 +127,8 @@ export interface SchoolConfig {
 }
 
 export interface SkiSchoolDatabase {
+  projects: SkiProject[];
+  assignments: InstructorProjectAssignment[];
   users: UserAccount[];
   children: ChildRecord[];
   history: AuditEvent[];

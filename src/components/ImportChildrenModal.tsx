@@ -4,6 +4,7 @@ import {
   Check,
   Download,
   FileSpreadsheet,
+  FolderKanban,
   GitMerge,
   HelpCircle,
   Link2,
@@ -20,7 +21,13 @@ import {
   translateSkillLevel,
 } from '../data/i18n';
 import { estimateDefaultPriceEur, getTodayIsoDate } from '../services/offlineStore';
-import type { ChildRecord, Language, ScheduleSlot, SkillLevel } from '../types/skiSchool';
+import type {
+  ChildRecord,
+  Language,
+  ScheduleSlot,
+  SkillLevel,
+  SkiProject,
+} from '../types/skiSchool';
 import { formatDateRangeDDMM, parseFlexibleDateToIso } from '../utils/dateFormat';
 
 export type ImportedChildInput = Omit<
@@ -40,6 +47,7 @@ export interface ImportSubmission {
 
 interface ImportChildrenModalProps {
   existingChildren: ChildRecord[];
+  projects: SkiProject[];
   lang: Language;
   onClose: () => void;
   onImport: (submission: ImportSubmission) => void;
@@ -48,12 +56,12 @@ interface ImportChildrenModalProps {
 type DuplicateDecision = 'merge' | 'create' | 'skip';
 
 // Sample includes 2 intentional duplicates (Luka Novak & Eva Hočevar) to showcase merge proposals
-const SAMPLE_SHEETS_LINES = `Tine Kovačič\t6\tNeznan\tPetra Kovačič\t+38641331201\tCel dan\t06 12\t10 12\tPrvič na tečaju\t190\tDA
-Luka Novak\t7\tPlug\tMaja Novak\t+38641234567\tCel dan\t05 12\t11 12\tPodaljšan tečaj do petka\t240\tDA
-Eva Hočevar\t8\tPlug\tSimon Hočevar\t+38631800223\tDopoldan\t06 12\t09 12\tDoločen nivo po predhodnem testu\t130\tDA
-Julija Horvat\t7\tZačetnik\tMarko Horvat\t+38631442202\tDopoldan\t06 12\t08 12\tIzposoja smuči\t110\tNE
-Brina Kos\t9\tVzporedno\tGregor Kos\t+38651664204\tPopoldan\t06 12\t09 12\t\t120\tDA
-Maja Vidmar\t6\t\tAna Vidmar\t+38670775205\tPo urah\t06 12\t07 12\tNeznan nivo - ocena na snegu\t75\tNE`;
+const SAMPLE_SHEETS_LINES = `Tine Kovačič\t6\tNeznan\tPetra Kovačič\t+38641331201\tCel dan\t06dec\t10dec\tPrvič na tečaju\t190\tDA
+Luka Novak\t7\tPlug\tMaja Novak\t+38641234567\tCel dan\t05dec\t11dec\tPodaljšan tečaj do petka\t240\tDA
+Eva Hočevar\t8\tPlug\tSimon Hočevar\t+38631800223\tDopoldan\t06dec\t09dec\tDoločen nivo po predhodnem testu\t130\tDA
+Julija Horvat\t7\tZačetnik\tMarko Horvat\t+38631442202\tDopoldan\t06dec\t08dec\tIzposoja smuči\t110\tNE
+Brina Kos\t9\tVzporedno\tGregor Kos\t+38651664204\tPopoldan\t06dec\t09dec\t\t120\tDA
+Maja Vidmar\t6\t\tAna Vidmar\t+38670775205\tPo urah\t06dec\t07dec\tNeznan nivo - ocena na snegu\t75\tNE`;
 
 function normalizeName(str: string): string {
   return str
@@ -178,6 +186,7 @@ interface AnalyzedRow {
 
 export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
   existingChildren,
+  projects,
   lang,
   onClose,
   onImport,
@@ -193,10 +202,16 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
   const [showSheetsHelp, setShowSheetsHelp] = useState(false);
 
   const [rawText, setRawText] = useState('');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(projects[0]?.id || 'PRJ-KG');
   const [defaultLevel, setDefaultLevel] = useState<SkillLevel>('Neznan');
   const [defaultSlot, setDefaultSlot] = useState<ScheduleSlot>('CEL_DAN');
-  const [defaultStartDate, setDefaultStartDate] = useState(today);
-  const [defaultEndDate, setDefaultEndDate] = useState(today);
+  const [defaultStartDate, setDefaultStartDate] = useState(projects[0]?.startDate || today);
+  const [defaultEndDate, setDefaultEndDate] = useState(projects[0]?.endDate || today);
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) || projects[0] || null,
+    [projects, selectedProjectId],
+  );
 
   // Decision per duplicate rowKey (defaults to 'merge')
   const [decisions, setDecisions] = useState<Record<string, DuplicateDecision>>({});
@@ -310,10 +325,14 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
 
       if (endDate < startDate) endDate = startDate;
       const preset = SCHEDULE_SLOT_PRESETS[slot];
+      const estimatedBirthYear = new Date().getFullYear() - age;
+      const birthDate = `${estimatedBirthYear}-05-15`;
 
       const incoming: ImportedChildInput = {
         fullName,
         age,
+        birthDate,
+        projectId: selectedProjectId,
         parentName,
         parentPhone: parentPhone || '+38641000000',
         secondaryPhone: '',
@@ -325,7 +344,9 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
         groupName: lang === 'sl' ? 'Čaka razporeditev' : 'Awaiting assignment',
         currentInstructorId: '',
         currentInstructorName: '',
-        slopeLocation: 'Recepcija',
+        slopeLocation: selectedProject
+          ? `Recepcija (${selectedProject.location})`
+          : 'Recepcija',
         startDate,
         endDate,
         scheduleSlot: slot,
@@ -385,7 +406,17 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
     }
 
     return results;
-  }, [rawText, defaultLevel, defaultSlot, defaultStartDate, defaultEndDate, existingChildren, lang]);
+  }, [
+    rawText,
+    selectedProjectId,
+    selectedProject,
+    defaultLevel,
+    defaultSlot,
+    defaultStartDate,
+    defaultEndDate,
+    existingChildren,
+    lang,
+  ]);
 
   const getDecision = (row: AnalyzedRow): DuplicateDecision => {
     if (decisions[row.rowKey]) return decisions[row.rowKey];
@@ -561,8 +592,8 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
               <ol className="rounded-xl bg-white border border-emerald-200 p-3 text-xs text-slate-700 list-decimal pl-5 space-y-1 leading-relaxed">
                 <li>
                   {lang === 'sl'
-                    ? 'V Google Preglednici pripravite stolpce v vrstnem redu: Ime_Priimek | Starost | Nivo | Ime_Starsa | Telefon | Termin | Od (DD MM) | Do (DD MM) | Opomba | Cena € | Plačano (DA/NE).'
-                    : 'In Google Sheets prepare columns: Full_Name | Age | Level | Parent | Phone | Slot | Start (DD MM) | End (DD MM) | Note | Price € | Paid (YES/NO).'}
+                    ? 'V Google Preglednici pripravite stolpce v vrstnem redu: Ime_Priimek | Starost | Nivo | Ime_Starsa | Telefon | Termin | Od (06dec) | Do (10dec) | Opomba | Cena € | Plačano (DA/NE).'
+                    : 'In Google Sheets prepare columns: Full_Name | Age | Level | Parent | Phone | Slot | Start (06dec) | End (10dec) | Note | Price € | Paid (YES/NO).'}
                 </li>
                 <li>
                   {lang === 'sl'
@@ -580,10 +611,34 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
 
           {/* Defaults */}
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
-            <div className="text-xs font-extrabold text-[#0B1B2B]">
-              {lang === 'sl'
-                ? 'Privzete vrednosti (če stolpec v Google Sheets manjka)'
-                : 'Defaults (when omitted per row)'}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-[#0B1B2B]">
+                {lang === 'sl'
+                  ? 'Ciljni projekt in privzete vrednosti'
+                  : 'Target project & defaults'}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <FolderKanban className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <select
+                  value={selectedProjectId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setSelectedProjectId(pid);
+                    const p = projects.find((item) => item.id === pid);
+                    if (p) {
+                      setDefaultStartDate(p.startDate);
+                      setDefaultEndDate(p.endDate);
+                    }
+                  }}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-extrabold text-[#0B1B2B]"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.location} · {formatDateRangeDDMM(p.startDate, p.endDate)})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div>
@@ -704,8 +759,8 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
               onChange={(e) => setRawText(e.target.value)}
               placeholder={
                 lang === 'sl'
-                  ? 'Tine Kovačič\t6\tNeznan\tPetra Kovačič\t+38641331201\tCel dan\t06 12\t10 12\tOpomba\t190\tDA'
-                  : 'Tine Kovačič\t6\tUnknown\tPetra Kovačič\t+38641331201\tFull day\t06 12\t10 12\tNote\t190\tYES'
+                  ? 'Tine Kovačič\t6\tNeznan\tPetra Kovačič\t+38641331201\tCel dan\t06dec\t10dec\tOpomba\t190\tDA'
+                  : 'Tine Kovačič\t6\tUnknown\tPetra Kovačič\t+38641331201\tFull day\t06dec\t10dec\tNote\t190\tYES'
               }
               className="w-full p-3 rounded-xl border border-slate-300 font-mono text-xs text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
             />

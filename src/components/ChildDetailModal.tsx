@@ -6,6 +6,7 @@ import {
   Backpack,
   Banknote,
   CableCar,
+  Cake,
   Calendar,
   CheckCircle2,
   ClipboardCheck,
@@ -27,11 +28,19 @@ import {
   translateSkillLevel,
   translateStatus,
 } from '../data/i18n';
-import type { AuditEvent, ChildRecord, Language, PaymentMethod, SkillLevel } from '../types/skiSchool';
-import { formatDateRangeDDMM, formatTimestampDDMM } from '../utils/dateFormat';
+import type {
+  AuditEvent,
+  ChildRecord,
+  Language,
+  PaymentMethod,
+  SkillLevel,
+  SkiProject,
+} from '../types/skiSchool';
+import { formatBirthDate, formatDateRangeDDMM, formatTimestampDDMM } from '../utils/dateFormat';
 
 interface ChildDetailModalProps {
   child: ChildRecord;
+  project?: SkiProject;
   history: AuditEvent[];
   lang: Language;
   isManager: boolean;
@@ -54,6 +63,7 @@ function translatePaymentMethod(method: PaymentMethod, lang: Language): string {
 
 export const ChildDetailModal: React.FC<ChildDetailModalProps> = ({
   child,
+  project,
   history,
   lang,
   isManager,
@@ -94,8 +104,9 @@ export const ChildDetailModal: React.FC<ChildDetailModalProps> = ({
               <span className="font-mono text-xs font-bold text-slate-400">{child.id}</span>
             </div>
             <div className="mt-0.5 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs sm:text-sm text-slate-600">
-              <span className="font-semibold tabular-nums">
-                {child.age} {t.ageYears}
+              <span className="font-semibold tabular-nums inline-flex items-center gap-1">
+                <Cake className="w-3.5 h-3.5 text-[#EA580C]" />
+                {formatBirthDate(child.birthDate)} ({child.age} {t.ageYears})
               </span>
               <span aria-hidden="true" className="text-slate-300">·</span>
               <span
@@ -151,8 +162,13 @@ export const ChildDetailModal: React.FC<ChildDetailModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
               <div className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
-                {lang === 'sl' ? 'Učitelj, proga in nivo' : 'Instructor, Slope & Level'}
+                {lang === 'sl' ? 'Projekt, učitelj in proga' : 'Project, Instructor & Slope'}
               </div>
+              {project && (
+                <div className="text-xs font-extrabold text-[#EA580C]">
+                  {project.name} · {project.location}
+                </div>
+              )}
               <div className="flex items-center gap-2 text-sm font-extrabold text-[#0B1B2B]">
                 <User className="w-4 h-4 text-[#EA580C] shrink-0" />
                 <span>
@@ -193,7 +209,7 @@ export const ChildDetailModal: React.FC<ChildDetailModalProps> = ({
 
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
               <div className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
-                {lang === 'sl' ? 'Urnik in prisotnost (DD MM)' : 'Schedule & Attendance (DD MM)'}
+                {lang === 'sl' ? 'Urnik in prisotnost' : 'Schedule & Attendance'}
               </div>
               <div className="flex items-center gap-2 text-sm font-extrabold text-[#0B1B2B] font-mono tabular-nums">
                 <Calendar className="w-4 h-4 text-[#EA580C] shrink-0" />

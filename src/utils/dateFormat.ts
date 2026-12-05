@@ -1,24 +1,94 @@
 import type { ChildRecord, UserAccount } from '../types/skiSchool';
 
+const MONTHS_SL_SHORT = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'maj',
+  'jun',
+  'jul',
+  'avg',
+  'sep',
+  'okt',
+  'nov',
+  'dec',
+] as const;
+
+const MONTH_NAME_TO_NUM: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  maj: 5,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  avg: 8,
+  aug: 8,
+  sep: 9,
+  okt: 10,
+  oct: 10,
+  nov: 11,
+  dec: 12,
+  dev: 12,
+};
+
 /**
- * Formats an ISO date ("YYYY-MM-DD") or timestamp ("YYYY-MM-DD HH:mm:ss") as "DD MM".
+ * Formats an ISO date ("YYYY-MM-DD") or timestamp ("YYYY-MM-DD HH:mm:ss") as "DDdec", "DDjan", etc.
  */
 export function formatDateDDMM(input: string | undefined | null): string {
   if (!input) return '—';
   const trimmed = input.trim();
   const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (isoMatch) {
-    return `${isoMatch[3]} ${isoMatch[2]}`;
+    const monthIdx = Number(isoMatch[2]) - 1;
+    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || isoMatch[2];
+    return `${isoMatch[3]}${monthAbbr}`;
   }
   const dotMatch = trimmed.match(/^(\d{1,2})[.\s/-](\d{1,2})/);
   if (dotMatch) {
-    return `${dotMatch[1].padStart(2, '0')} ${dotMatch[2].padStart(2, '0')}`;
+    const monthIdx = Number(dotMatch[2]) - 1;
+    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || dotMatch[2].padStart(2, '0');
+    return `${dotMatch[1].padStart(2, '0')}${monthAbbr}`;
   }
   return trimmed;
 }
 
 /**
- * Formats a date range ("YYYY-MM-DD", "YYYY-MM-DD") as "DD MM – DD MM" (or single "DD MM" if same day).
+ * Formats a birth date ("YYYY-MM-DD") as "14mar 2019".
+ */
+export function formatBirthDate(input: string | undefined | null): string {
+  if (!input) return '—';
+  const trimmed = input.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const monthIdx = Number(isoMatch[2]) - 1;
+    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || isoMatch[2];
+    return `${isoMatch[3]}${monthAbbr} ${isoMatch[1]}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Computes age in years from an ISO birthDate ("YYYY-MM-DD").
+ */
+export function calculateAgeFromBirthDate(birthDateIso: string, fallbackAge = 7): number {
+  const match = birthDateIso.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return fallbackAge;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const now = new Date();
+  let age = now.getFullYear() - year;
+  if (now.getMonth() < month || (now.getMonth() === month && now.getDate() < day)) {
+    age -= 1;
+  }
+  return Math.max(2, Math.min(25, age));
+}
+
+/**
+ * Formats a date range ("YYYY-MM-DD", "YYYY-MM-DD") as "05dec – 09dec" (or single "05dec" if same day).
  */
 export function formatDateRangeDDMM(startIso: string, endIso: string): string {
   const s = formatDateDDMM(startIso);
@@ -28,20 +98,50 @@ export function formatDateRangeDDMM(startIso: string, endIso: string): string {
 }
 
 /**
- * Formats a timestamp ("YYYY-MM-DD HH:mm:ss") as "DD MM · HH:mm".
+ * Formats a list of sorted ISO dates compactly, e.g. ["2026-12-05","2026-12-06","2026-12-07"] -> "05dec–07dec"
+ * or non-contiguous dates -> "05dec, 07dec–09dec".
+ */
+export function formatCompactDatesList(dates: string[]): string {
+  if (!dates || dates.length === 0) return '—';
+  const sorted = [...new Set(dates)].sort();
+  const segments: [string, string][] = [];
+  let segStart = sorted[0];
+  let prev = sorted[0];
+
+  for (let i = 1; i < sorted.length; i++) {
+    const curr = sorted[i];
+    if (addDaysIso(prev, 1) === curr) {
+      prev = curr;
+    } else {
+      segments.push([segStart, prev]);
+      segStart = curr;
+      prev = curr;
+    }
+  }
+  segments.push([segStart, prev]);
+
+  return segments
+    .map(([s, e]) => (s === e ? formatDateDDMM(s) : `${formatDateDDMM(s)}–${formatDateDDMM(e)}`))
+    .join(', ');
+}
+
+/**
+ * Formats a timestamp ("YYYY-MM-DD HH:mm:ss") as "05dec · 08:48".
  */
 export function formatTimestampDDMM(ts: string | undefined | null): string {
   if (!ts) return '—';
   const trimmed = ts.trim();
   const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
   if (match) {
-    return `${match[3]} ${match[2]} · ${match[4]}`;
+    const monthIdx = Number(match[2]) - 1;
+    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || match[2];
+    return `${match[3]}${monthAbbr} · ${match[4]}`;
   }
   return formatDateDDMM(trimmed);
 }
 
 /**
- * Parses flexible date strings ("YYYY-MM-DD", "DD MM", "DD.MM.", "DD.MM.YYYY", "DD/MM/YYYY")
+ * Parses flexible date strings ("YYYY-MM-DD", "05dec", "14jan 2019", "DD MM", "DD.MM.YYYY")
  * into canonical ISO "YYYY-MM-DD" for internal sorting & date inputs.
  */
 export function parseFlexibleDateToIso(raw: string, fallbackIso: string): string {
@@ -54,6 +154,17 @@ export function parseFlexibleDateToIso(raw: string, fallbackIso: string): string
   }
 
   const fallbackYear = fallbackIso.slice(0, 4) || String(new Date().getFullYear());
+
+  // DDmon YYYY or DDmon (e.g., "05dec", "14jan 2019", "18 feb")
+  const namedMonthMatch = s.toLowerCase().match(/^(\d{1,2})\s*([a-z]{3})(?:\s+(\d{4}))?$/);
+  if (namedMonthMatch) {
+    const d = Number(namedMonthMatch[1]);
+    const m = MONTH_NAME_TO_NUM[namedMonthMatch[2]];
+    const y = namedMonthMatch[3] || fallbackYear;
+    if (d >= 1 && d <= 31 && m) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
 
   // DD.MM.YYYY or DD/MM/YYYY or DD MM YYYY
   const dmyFull = s.match(/^(\d{1,2})[.\s/-](\d{1,2})[.\s/-](\d{4})\.?$/);
@@ -204,7 +315,6 @@ export function computeInstructorPayroll(
       });
     }
 
-    // Cash collected by this instructor (within period by paidAt date, or if paidAt missing then startDate overlap)
     const cashPayments = childrenList.filter((c) => {
       if (!c.paid || c.paymentMethod !== 'GOTOVINA') return false;
       if (c.paidByInstructorId !== instructor.id) return false;

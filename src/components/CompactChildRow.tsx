@@ -1,11 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRightLeft,
   Award,
   Backpack,
   Banknote,
   CableCar,
+  Cake,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -14,17 +14,21 @@ import {
   Clock,
   HeartPulse,
   Info,
+  Layers,
+  MapPin,
   MessageSquare,
   Phone,
   ShieldAlert,
   UserCheck,
 } from 'lucide-react';
-import { DICTIONARY, translateSkillLevel, translateStatus } from '../data/i18n';
-import type { ChildRecord, Language } from '../types/skiSchool';
-import { formatDateRangeDDMM } from '../utils/dateFormat';
+import { DICTIONARY, SKILL_LEVELS, translateSkillLevel, translateStatus } from '../data/i18n';
+import type { ChildRecord, Language, SkillLevel, SkiProject, UserAccount } from '../types/skiSchool';
+import { formatBirthDate, formatDateRangeDDMM } from '../utils/dateFormat';
 
 interface CompactChildRowProps {
   child: ChildRecord;
+  project?: SkiProject;
+  sameLocationInstructors: UserAccount[];
   lang: Language;
   expanded: boolean;
   selectionMode?: boolean;
@@ -34,6 +38,8 @@ interface CompactChildRowProps {
   onCheckIn: (child: ChildRecord) => void;
   onCheckOut: (child: ChildRecord) => void;
   onOpenHandover: (child: ChildRecord) => void;
+  onQuickSwitchGroup: (child: ChildRecord, targetInstructor: UserAccount) => void;
+  onQuickSetLevel: (child: ChildRecord, level: SkillLevel) => void;
   onOpenProgress: (child: ChildRecord) => void;
   onOpenCashPayment: (child: ChildRecord) => void;
   onOpenDetail: (child: ChildRecord) => void;
@@ -41,6 +47,8 @@ interface CompactChildRowProps {
 
 export const CompactChildRow: React.FC<CompactChildRowProps> = ({
   child,
+  project,
+  sameLocationInstructors,
   lang,
   expanded,
   selectionMode = false,
@@ -50,13 +58,19 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
   onCheckIn,
   onCheckOut,
   onOpenHandover,
+  onQuickSwitchGroup,
+  onQuickSetLevel,
   onOpenProgress,
   onOpenCashPayment,
   onOpenDetail,
 }) => {
   const t = DICTIONARY[lang];
+  const [showGroupSwitcher, setShowGroupSwitcher] = useState(false);
+
   const hasMedical = child.medicalNote.trim().length > 0;
-  const hasSafety = hasMedical || child.chairliftEscort;
+  const otherGroupsHere = sameLocationInstructors.filter(
+    (u) => u.id !== child.currentInstructorId,
+  );
 
   const shortStatus =
     child.status === 'Na snegu'
@@ -66,187 +80,338 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
       : child.status === 'Predan staršem'
         ? lang === 'sl'
           ? 'Oddan'
-          : 'Checked out'
+          : 'Out'
         : lang === 'sl'
-          ? 'Čaka prevzem'
+          ? 'Čaka'
           : 'Waiting';
 
   const statusColor =
     child.status === 'Na snegu'
       ? 'text-[#15803D]'
       : child.status === 'Predan staršem'
-        ? 'text-slate-500'
+        ? 'text-slate-400'
         : 'text-amber-700';
 
   const smsBody = encodeURIComponent(
     lang === 'sl'
-      ? `Pozdravljeni ${child.parentName}, obvestilo smučarske šole glede ${child.fullName} (proga: ${child.slopeLocation}).`
-      : `Hello ${child.parentName}, ski school update regarding ${child.fullName} (slope: ${child.slopeLocation}).`,
+      ? `Pozdravljeni ${child.parentName}, obvestilo smučarske šole ŠtefŠola glede ${child.fullName} (proga: ${child.slopeLocation}).`
+      : `Hello ${child.parentName}, ŠtefŠola ski school update regarding ${child.fullName} (slope: ${child.slopeLocation}).`,
   );
 
   return (
     <div
       className={`transition-colors ${
-        isSelected ? 'bg-orange-50/70' : expanded ? 'bg-slate-50/60' : 'bg-white'
+        isSelected ? 'bg-orange-50/70' : expanded ? 'bg-slate-50/70' : 'bg-white'
       }`}
     >
-      {/* Compact Zero-Scroll Row (58px high, glove-friendly) */}
-      <div className="min-h-[58px] px-3 sm:px-4 py-2 flex items-center gap-2">
-        {selectionMode && onToggleSelect ? (
+      {/* Ultra-Compact Glanceable Row: Unobstructed Name + Small Compact Icons + Fast 3-Action Strip */}
+      <div className="px-3 sm:px-4 py-2 space-y-1.5">
+        {/* Line 1: Status + Full Student Name + Expand Chevron */}
+        <div className="flex items-start gap-2">
+          {selectionMode && onToggleSelect ? (
+            <button
+              type="button"
+              onClick={() => onToggleSelect(child.id)}
+              aria-pressed={isSelected}
+              aria-label={child.fullName}
+              className={`min-h-[36px] min-w-[36px] rounded-lg border-2 flex items-center justify-center shrink-0 transition ${
+                isSelected
+                  ? 'bg-[#EA580C] border-[#EA580C] text-white'
+                  : 'bg-slate-50 border-slate-300 text-transparent'
+              }`}
+            >
+              <Check className="w-4 h-4 stroke-[3]" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onToggleExpand(child.id)}
+              aria-label={translateStatus(child.status, lang)}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                child.status === 'Na snegu'
+                  ? 'bg-emerald-50 text-[#15803D]'
+                  : child.status === 'Predan staršem'
+                    ? 'bg-slate-100 text-slate-400'
+                    : 'bg-amber-50 text-amber-700'
+              }`}
+            >
+              {child.status === 'Na snegu' ? (
+                <CheckCircle2 className="w-4 h-4" />
+              ) : child.status === 'Predan staršem' ? (
+                <UserCheck className="w-4 h-4" />
+              ) : (
+                <Clock className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
+          {/* Unobstructed Name + Key Info + Tiny Compact Icons on Sub-line */}
           <button
             type="button"
-            onClick={() => onToggleSelect(child.id)}
-            aria-pressed={isSelected}
-            aria-label={child.fullName}
-            className={`min-h-[44px] min-w-[44px] rounded-xl border-2 flex items-center justify-center shrink-0 transition ${
-              isSelected
-                ? 'bg-[#EA580C] border-[#EA580C] text-white'
-                : 'bg-slate-50 border-slate-300 text-transparent'
-            }`}
+            onClick={() =>
+              selectionMode && onToggleSelect
+                ? onToggleSelect(child.id)
+                : onToggleExpand(child.id)
+            }
+            className="flex-1 min-w-0 text-left"
           >
-            <Check className="w-5 h-5 stroke-[3]" />
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                <span className="text-[15px] font-extrabold text-[#0B1B2B] leading-tight">
+                  {child.fullName}
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">
+                  {child.age}l
+                  {child.birthDate ? ` · ${formatBirthDate(child.birthDate)}` : ''}
+                </span>
+              </div>
+            </div>
+
+            {/* Key Data Line + Tiny Compact Logos (SOS, Sedežnica, Izposoja, Plačilo) */}
+            <div className="mt-0.5 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center flex-wrap gap-x-1.5 text-[11px] leading-tight">
+                <span className={`font-bold ${statusColor}`}>{shortStatus}</span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-700">
+                  {child.startTime}–{child.endTime}
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-500 font-semibold">
+                  {translateSkillLevel(child.skillLevel, lang)}
+                </span>
+              </div>
+
+              {/* Small Compact Icon Micro-Badges */}
+              <div className="flex items-center gap-1 shrink-0">
+                {hasMedical && (
+                  <span
+                    title={`SOS: ${child.medicalNote}`}
+                    className="w-5 h-5 rounded-md bg-red-100 border border-red-300 text-red-700 inline-flex items-center justify-center"
+                  >
+                    <HeartPulse className="w-3 h-3 stroke-[2.5]" />
+                  </span>
+                )}
+                {child.chairliftEscort && (
+                  <span
+                    title={t.chairliftEscort}
+                    className="w-5 h-5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 inline-flex items-center justify-center"
+                  >
+                    <CableCar className="w-3 h-3 stroke-[2.25]" />
+                  </span>
+                )}
+                {child.rentalEquipment && (
+                  <span
+                    title={t.rentalGear}
+                    className="w-5 h-5 rounded-md bg-slate-100 border border-slate-200 text-[#0B1B2B] inline-flex items-center justify-center"
+                  >
+                    <Backpack className="w-3 h-3" />
+                  </span>
+                )}
+                {!child.paid ? (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCashPayment(child);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenCashPayment(child);
+                      }
+                    }}
+                    title={lang === 'sl' ? `Neplačano (${child.priceEur} €) — klik za gotovino` : `Unpaid (${child.priceEur} €)`}
+                    className="h-5 px-1.5 rounded-md bg-amber-200 border border-amber-400 text-amber-950 font-mono text-[10px] font-extrabold inline-flex items-center justify-center hover:bg-amber-300"
+                  >
+                    €
+                  </span>
+                ) : (
+                  <span
+                    title={lang === 'sl' ? 'Plačano' : 'Paid'}
+                    className="w-5 h-5 rounded-md bg-emerald-50 border border-emerald-200 text-[#15803D] font-mono text-[10px] font-extrabold inline-flex items-center justify-center"
+                  >
+                    €
+                  </span>
+                )}
+              </div>
+            </div>
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onToggleExpand(child.id)}
-            aria-label={translateStatus(child.status, lang)}
-            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-              child.status === 'Na snegu'
-                ? 'bg-emerald-50 text-[#15803D]'
-                : child.status === 'Predan staršem'
-                  ? 'bg-slate-100 text-slate-500'
-                  : 'bg-amber-50 text-amber-700'
-            }`}
-          >
-            {child.status === 'Na snegu' ? (
-              <CheckCircle2 className="w-5 h-5" />
-            ) : child.status === 'Predan staršem' ? (
-              <UserCheck className="w-5 h-5" />
-            ) : (
-              <Clock className="w-5 h-5" />
-            )}
-          </button>
-        )}
 
-        {/* Main clickable identity & compact metadata */}
-        <button
-          type="button"
-          onClick={() =>
-            selectionMode && onToggleSelect
-              ? onToggleSelect(child.id)
-              : onToggleExpand(child.id)
-          }
-          className="flex-1 min-w-0 text-left py-0.5"
-        >
-          <div className="flex items-baseline gap-1.5 min-w-0">
-            <span className="text-[15px] sm:text-base font-extrabold text-[#0B1B2B] truncate">
-              {child.fullName}
-            </span>
-            <span className="font-mono text-xs font-semibold text-slate-400 tabular-nums shrink-0">
-              {child.age}l
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 text-xs truncate">
-            <span className={`font-bold ${statusColor}`}>{shortStatus}</span>
-            <span aria-hidden="true" className="text-slate-300">·</span>
-            <span className="font-mono tabular-nums text-slate-700 font-semibold shrink-0">
-              {child.startTime}–{child.endTime}
-            </span>
-            <span aria-hidden="true" className="text-slate-300">·</span>
-            <span className="text-slate-500 truncate">
-              {translateSkillLevel(child.skillLevel, lang)}
-            </span>
-          </div>
-        </button>
-
-        {/* Special-Needs Logos (Medical SOS / Chairlift Escort / Rental Gear) */}
-        <div className="flex items-center gap-1 shrink-0">
-          {hasMedical && (
-            <button
-              type="button"
-              onClick={() => onToggleExpand(child.id)}
-              title={`${t.medicalAlert}: ${child.medicalNote}`}
-              aria-label={`${t.medicalAlert}: ${child.medicalNote}`}
-              className="w-8 h-8 rounded-lg bg-red-100 border border-red-300 text-red-700 flex items-center justify-center shrink-0"
-            >
-              <HeartPulse className="w-4 h-4 stroke-[2.5]" />
-            </button>
-          )}
-          {child.chairliftEscort && (
-            <button
-              type="button"
-              onClick={() => onToggleExpand(child.id)}
-              title={t.chairliftEscort}
-              aria-label={t.chairliftEscort}
-              className="w-8 h-8 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 flex items-center justify-center shrink-0"
-            >
-              <CableCar className="w-4 h-4 stroke-[2.25]" />
-            </button>
-          )}
-          {child.rentalEquipment && (
-            <button
-              type="button"
-              onClick={() => onToggleExpand(child.id)}
-              title={t.rentalGear}
-              aria-label={t.rentalGear}
-              className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-300 text-[#0B1B2B] flex items-center justify-center shrink-0"
-            >
-              <Backpack className="w-4 h-4 stroke-[2.25]" />
-            </button>
-          )}
-          {!child.paid && (
-            <button
-              type="button"
-              onClick={() => onOpenCashPayment(child)}
-              title={
-                lang === 'sl'
-                  ? `Neplačano (${child.priceEur} €) — klik za gotovino`
-                  : `Unpaid (${child.priceEur} €) — tap for cash`
-              }
-              aria-label={lang === 'sl' ? 'Poračunaj v gotovini' : 'Settle in cash'}
-              className="w-8 h-8 rounded-lg bg-amber-100 border border-amber-400 text-amber-950 flex items-center justify-center shrink-0 font-mono text-xs font-extrabold"
-            >
-              €
-            </button>
-          )}
-        </div>
-
-        {/* 1-Tap Direct Call Parent + Expand Toggle */}
-        <div className="flex items-center gap-1 shrink-0">
-          <a
-            href={`tel:${child.parentPhone}`}
-            aria-label={`${t.callParent}: ${child.parentName}`}
-            title={`${child.parentName} (${child.parentPhone})`}
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-[#0B1B2B] text-white flex items-center justify-center hover:bg-slate-800 active:scale-[0.96] transition"
-          >
-            <Phone className="w-4 h-4" />
-          </a>
-
+          {/* Compact Expand Chevron (NO Call button here) */}
           <button
             type="button"
             onClick={() => onToggleExpand(child.id)}
             aria-expanded={expanded}
             aria-label={expanded ? 'Collapse' : 'Expand'}
-            className="min-h-[44px] min-w-[34px] rounded-xl text-slate-500 hover:bg-slate-100 flex items-center justify-center"
+            className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center shrink-0"
           >
             {expanded ? (
-              <ChevronUp className="w-5 h-5 text-[#0B1B2B]" />
+              <ChevronUp className="w-4 h-4 text-[#0B1B2B]" />
             ) : (
-              <ChevronDown className="w-5 h-5" />
+              <ChevronDown className="w-4 h-4" />
             )}
           </button>
         </div>
+
+        {/* Line 2: Fast 3-Action Compact Strip (Prevzemi/Oddaj + Predaj + Zamenjaj skupino) */}
+        {!selectionMode && (
+          <div className="grid grid-cols-3 gap-1.5 pl-0 sm:pl-9">
+            {child.status === 'Prijavljen' ? (
+              <button
+                type="button"
+                onClick={() => onCheckIn(child)}
+                className="min-h-[36px] px-2 rounded-lg bg-[#15803D] text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 hover:bg-[#166534] active:scale-[0.98] transition whitespace-nowrap"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'sl' ? 'Prevzemi' : 'Check-in'}</span>
+              </button>
+            ) : child.status === 'Na snegu' ? (
+              <button
+                type="button"
+                onClick={() => onCheckOut(child)}
+                className="min-h-[36px] px-2 rounded-lg bg-emerald-50 border border-emerald-300 text-[#15803D] text-[11px] font-bold inline-flex items-center justify-center gap-1 hover:bg-emerald-100 active:scale-[0.98] transition whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'sl' ? 'Oddaj' : 'Hand out'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onCheckIn(child)}
+                className="min-h-[36px] px-2 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#15803D]" />
+                <span>{lang === 'sl' ? 'Oddan' : 'Done'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onOpenHandover(child)}
+              className="min-h-[36px] px-2 rounded-lg bg-[#EA580C] text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 hover:bg-[#C2410C] active:scale-[0.98] transition whitespace-nowrap"
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'sl' ? 'Predaj' : 'Handover'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowGroupSwitcher((v) => !v)}
+              className={`min-h-[36px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center justify-center gap-1 active:scale-[0.98] transition whitespace-nowrap ${
+                showGroupSwitcher
+                  ? 'bg-[#0B1B2B] border-[#0B1B2B] text-white'
+                  : 'bg-slate-50 border-slate-200 text-[#0B1B2B] hover:bg-slate-100'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'sl' ? 'Skupina' : 'Group'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Inline 1-Tap Group & Level Switcher (Location-Safe) */}
+        {showGroupSwitcher && !selectionMode && (
+          <div className="sm:ml-9 rounded-xl bg-slate-50 border border-slate-200 p-2.5 space-y-2">
+            <div>
+              <div className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wide mb-1">
+                {lang === 'sl' ? 'Hitro spremeni nivo otroka:' : 'Quick set child skill level:'}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {SKILL_LEVELS.map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => onQuickSetLevel(child, lvl)}
+                    className={`min-h-[32px] px-2 rounded-lg text-[11px] font-bold border transition ${
+                      child.skillLevel === lvl
+                        ? 'bg-[#EA580C] border-[#EA580C] text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400'
+                    }`}
+                  >
+                    {translateSkillLevel(lvl, lang)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-1.5 border-t border-slate-200/80">
+              <div className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wide mb-1">
+                {lang === 'sl'
+                  ? `Zamenjaj skupino na lokaciji ${project?.location || ''}:`
+                  : `Switch group at ${project?.location || ''}:`}
+              </div>
+              {otherGroupsHere.length === 0 ? (
+                <div className="text-[11px] text-slate-500">
+                  {lang === 'sl'
+                    ? 'Na tej lokaciji trenutno ni drugih aktivnih skupin.'
+                    : 'No other active groups at this location.'}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {otherGroupsHere.map((inst) => (
+                    <button
+                      key={inst.id}
+                      type="button"
+                      onClick={() => {
+                        onQuickSwitchGroup(child, inst);
+                        setShowGroupSwitcher(false);
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-white border border-slate-300 hover:border-[#EA580C] hover:bg-orange-50 text-[11px] font-bold text-[#0B1B2B] inline-flex items-center gap-1 transition"
+                    >
+                      <span>{inst.groupName || inst.fullName}</span>
+                      <span className="text-[#EA580C]">
+                        ({inst.groupLevel ? translateSkillLevel(inst.groupLevel, lang) : inst.fullName})
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Expanded Inline Action & Detail Panel */}
+      {/* Expanded Detail Panel: Birth Details + Full SOS + Parent Call/SMS (ONLY Inside) */}
       {expanded && (
-        <div className="px-3 sm:px-4 pb-3.5 pt-1 space-y-3 border-t border-slate-100">
-          {/* Full SOS Medical / Chairlift Details */}
-          {hasSafety && (
-            <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2.5 text-red-950 space-y-1.5">
+        <div className="px-3 sm:px-4 pb-3.5 pt-2.5 space-y-2.5 border-t border-slate-200/80 bg-slate-50/90">
+          {/* Birth details & Project/Location info */}
+          <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-slate-600">
+              <span className="inline-flex items-center gap-1 font-bold text-[#0B1B2B]">
+                <Cake className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <span>
+                  {lang === 'sl' ? 'Rojstni podatki:' : 'Birth date:'}{' '}
+                  <span className="font-mono">{formatBirthDate(child.birthDate)}</span> ({child.age}{' '}
+                  {t.ageYears})
+                </span>
+              </span>
+              {project && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                    <MapPin className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                    {project.name} ({project.location})
+                  </span>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenDetail(child)}
+              className="text-xs font-extrabold text-[#EA580C] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span>{lang === 'sl' ? 'Vsi podatki' : 'All details'}</span>
+            </button>
+          </div>
+
+          {/* Full SOS Medical Details & Chairlift Escort */}
+          {(hasMedical || child.chairliftEscort) && (
+            <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-red-950 space-y-1 text-xs font-bold">
               {hasMedical && (
-                <div className="flex items-start gap-2 text-xs sm:text-sm font-bold">
+                <div className="flex items-start gap-2">
                   <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                   <span>
                     {t.medicalAlert}: {child.medicalNote}
@@ -254,46 +419,54 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
                 </div>
               )}
               {child.chairliftEscort && (
-                <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-red-900">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                <div className="flex items-center gap-2 text-amber-950">
+                  <CableCar className="w-4 h-4 text-amber-800 shrink-0" />
                   <span>{t.chairliftEscort}</span>
                 </div>
               )}
             </div>
           )}
 
-          {/* Parent Info + Quick SMS */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="space-y-0.5">
+          {/* Parent Contact with Call & SMS strictly INSIDE expanded view */}
+          <div className="rounded-xl bg-white border border-slate-200 p-2.5 space-y-2">
+            <div className="text-xs space-y-0.5">
               <div className="text-slate-600">
                 {t.parentLabel}:{' '}
-                <strong className="text-[#0B1B2B]">{child.parentName}</strong>
+                <strong className="text-[#0B1B2B] text-sm">{child.parentName}</strong>
               </div>
               <div className="font-mono tabular-nums text-slate-600 flex flex-wrap items-center gap-x-2">
-                <a href={`tel:${child.parentPhone}`} className="underline">
-                  {child.parentPhone}
-                </a>
+                <span>{child.parentPhone}</span>
                 {child.secondaryPhone && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <a href={`tel:${child.secondaryPhone}`} className="underline">
+                    <span>
                       {t.secondaryContact}: {child.secondaryPhone}
-                    </a>
+                    </span>
                   </>
                 )}
               </div>
             </div>
 
-            <a
-              href={`sms:${child.parentPhone}?body=${smsBody}`}
-              className="min-h-[44px] px-3.5 rounded-xl bg-white border border-slate-300 text-[#0B1B2B] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-slate-100 whitespace-nowrap"
-            >
-              <MessageSquare className="w-4 h-4 shrink-0" />
-              <span>{t.smsParent}</span>
-            </a>
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href={`tel:${child.parentPhone}`}
+                className="min-h-[42px] px-3 rounded-xl bg-[#0B1B2B] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-800 active:scale-[0.98] transition whitespace-nowrap"
+              >
+                <Phone className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.callParent}</span>
+              </a>
+
+              <a
+                href={`sms:${child.parentPhone}?body=${smsBody}`}
+                className="min-h-[42px] px-3 rounded-xl bg-slate-100 border border-slate-200 text-[#0B1B2B] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-200/70 active:scale-[0.98] transition whitespace-nowrap"
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.smsParent}</span>
+              </a>
+            </div>
           </div>
 
-          {/* Schedule & Payment Status Strip (DD MM) */}
+          {/* Dates (DDdec) & Payment + Diploma */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white border border-slate-200 rounded-xl px-3 py-2">
             <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5">
               <span className="font-mono font-bold text-[#0B1B2B]">
@@ -310,14 +483,6 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
                     : `Unpaid (${child.priceEur} €)`}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenDetail(child)}
-              className="text-xs font-extrabold text-[#EA580C] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              <Info className="w-3.5 h-3.5" />
-              <span>{lang === 'sl' ? 'Vsi podatki' : 'All details'}</span>
-            </button>
           </div>
 
           {child.diplomaNote && (
@@ -327,50 +492,12 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
             </div>
           )}
 
-          {/* Glove-Friendly 48px Field Actions (including 1-tap Cash Payment!) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {child.status === 'Prijavljen' ? (
-              <button
-                type="button"
-                onClick={() => onCheckIn(child)}
-                className="min-h-[48px] px-3 rounded-xl bg-[#15803D] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#166534] active:scale-[0.98] transition whitespace-nowrap"
-              >
-                <ClipboardCheck className="w-4 h-4 shrink-0" />
-                <span>{t.checkInAction}</span>
-              </button>
-            ) : child.status === 'Na snegu' ? (
-              <button
-                type="button"
-                onClick={() => onCheckOut(child)}
-                className="min-h-[48px] px-3 rounded-xl bg-emerald-50 border border-emerald-300 text-[#15803D] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 hover:bg-emerald-100 active:scale-[0.98] transition whitespace-nowrap"
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{t.checkOutAction}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onCheckIn(child)}
-                className="min-h-[48px] px-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#15803D]" />
-                <span>{t.checkedOutDone}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onOpenHandover(child)}
-              className="min-h-[48px] px-3 rounded-xl bg-[#EA580C] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#C2410C] active:scale-[0.98] transition whitespace-nowrap"
-            >
-              <ArrowRightLeft className="w-4 h-4 shrink-0" />
-              <span>{t.handoverSingle}</span>
-            </button>
-
+          {/* Secondary Inside Actions: Cash Payment & Progress/Gear */}
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => onOpenCashPayment(child)}
-              className={`min-h-[48px] px-3 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition whitespace-nowrap ${
+              className={`min-h-[42px] px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition whitespace-nowrap ${
                 child.paid
                   ? 'bg-emerald-50 border border-emerald-200 text-[#15803D] hover:bg-emerald-100'
                   : 'bg-amber-500 text-white hover:bg-amber-600'
@@ -391,7 +518,7 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
             <button
               type="button"
               onClick={() => onOpenProgress(child)}
-              className="min-h-[48px] px-3 rounded-xl bg-white border border-slate-300 text-[#0B1B2B] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 active:scale-[0.98] transition whitespace-nowrap"
+              className="min-h-[42px] px-3 rounded-xl bg-white border border-slate-300 text-[#0B1B2B] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 active:scale-[0.98] transition whitespace-nowrap"
             >
               <Award className="w-4 h-4 shrink-0 text-slate-600" />
               <span>{t.progressAndGear}</span>

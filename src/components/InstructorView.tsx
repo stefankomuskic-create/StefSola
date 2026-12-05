@@ -3,20 +3,36 @@ import {
   ArrowRightLeft,
   Backpack,
   CableCar,
+  CalendarDays,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   HeartPulse,
   MapPin,
   Phone,
   Siren,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { DICTIONARY, SKI_SLOPES, SKILL_LEVELS, translateSkillLevel } from '../data/i18n';
-import type { ChildRecord, Language, SkillLevel, UserAccount } from '../types/skiSchool';
+import type {
+  ChildRecord,
+  InstructorProjectAssignment,
+  Language,
+  SkillLevel,
+  SkiProject,
+  UserAccount,
+} from '../types/skiSchool';
+import { formatDateDDMM } from '../utils/dateFormat';
+import { checkChildInstructorEligibility, getInstructorSchedule } from '../utils/projectRules';
 import { CompactChildRow } from './CompactChildRow';
 
 interface InstructorViewProps {
   currentUser: UserAccount;
+  users: UserAccount[];
+  projects: SkiProject[];
+  assignments: InstructorProjectAssignment[];
   childrenList: ChildRecord[];
   lang: Language;
   onChangeSlope: (slope: string) => void;
@@ -24,6 +40,9 @@ interface InstructorViewProps {
   onCheckIn: (child: ChildRecord) => void;
   onCheckOut: (child: ChildRecord) => void;
   onOpenHandover: (children: ChildRecord[]) => void;
+  onOpenAcceptChild: () => void;
+  onQuickSwitchGroup: (child: ChildRecord, targetInstructor: UserAccount) => void;
+  onQuickSetLevel: (child: ChildRecord, level: SkillLevel) => void;
   onOpenProgress: (child: ChildRecord) => void;
   onOpenCashPayment: (child: ChildRecord) => void;
   onOpenChildDetail: (child: ChildRecord) => void;
@@ -43,6 +62,9 @@ function formatChildrenWordSl(count: number): string {
 
 export const InstructorView: React.FC<InstructorViewProps> = ({
   currentUser,
+  users,
+  projects,
+  assignments,
   childrenList,
   lang,
   onChangeSlope,
@@ -50,6 +72,9 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
   onCheckIn,
   onCheckOut,
   onOpenHandover,
+  onOpenAcceptChild,
+  onQuickSwitchGroup,
+  onQuickSetLevel,
   onOpenProgress,
   onOpenCashPayment,
   onOpenChildDetail,
@@ -58,16 +83,35 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
 }) => {
   const t = DICTIONARY[lang];
   const [filter, setFilter] = useState<FilterKey>('all');
+  const [selectedProjectFilter, setSelectedProjectFilter] = useState<string>('ALL');
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showSlopePicker, setShowSlopePicker] = useState(false);
   const [showLevelPicker, setShowLevelPicker] = useState(false);
+  const [showFullSchedule, setShowFullSchedule] = useState(false);
 
-  const myChildren = useMemo(
+  const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+
+  const mySchedule = useMemo(
+    () => getInstructorSchedule(currentUser.id, projects, assignments),
+    [currentUser.id, projects, assignments],
+  );
+
+  const activeInstructors = useMemo(
+    () => users.filter((u) => u.active && u.role === 'UCITELJ'),
+    [users],
+  );
+
+  const myChildrenAll = useMemo(
     () => childrenList.filter((c) => c.currentInstructorId === currentUser.id),
     [childrenList, currentUser.id],
   );
+
+  const myChildren = useMemo(() => {
+    if (selectedProjectFilter === 'ALL') return myChildrenAll;
+    return myChildrenAll.filter((c) => c.projectId === selectedProjectFilter);
+  }, [myChildrenAll, selectedProjectFilter]);
 
   const filteredChildren = useMemo(() => {
     return myChildren.filter((c) => {
@@ -105,31 +149,28 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
   const activeLevel: SkillLevel = currentUser.groupLevel || 'Neznan';
 
   return (
-    <div className="space-y-2.5 sm:space-y-4">
-      {/* Zero-Scroll Top Summary Strip: Child Count + Group Level + Slope + Team Phones + Multi-Handover */}
-      <section className="rounded-2xl bg-white border border-slate-200 px-3.5 py-2.5 sm:px-5 sm:py-4">
+    <div className="space-y-2 sm:space-y-3">
+      {/* Compact Zero-Scroll Top Bar: Count + Group Level + Fast Actions (Sprejmi, Predaj, Učitelji, Proga) */}
+      <section className="rounded-2xl bg-white border border-slate-200 px-3 py-2.5 sm:px-4 sm:py-3 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          {/* Dominant Instant Count Metric + Group Level */}
           <div className="flex items-baseline gap-2 min-w-0">
             <span className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0B1B2B] leading-none">
               {myChildren.length}
             </span>
             <div className="min-w-0">
-              <div className="text-sm sm:text-base font-extrabold text-[#0B1B2B] leading-tight truncate">
+              <div className="text-sm font-extrabold text-[#0B1B2B] leading-tight truncate">
                 {lang === 'sl'
                   ? formatChildrenWordSl(myChildren.length)
                   : myChildren.length === 1
                     ? 'child'
                     : 'children'}
                 <span className="font-normal text-slate-400"> · </span>
-                <span className="text-[#15803D] font-mono tabular-nums">
-                  {onSnowCount}
-                </span>{' '}
-                <span className="text-xs font-semibold text-slate-600">
+                <span className="text-[#15803D] font-mono tabular-nums">{onSnowCount}</span>{' '}
+                <span className="text-[11px] font-semibold text-slate-600">
                   {lang === 'sl' ? 'na snegu' : 'on snow'}
                 </span>
               </div>
-              <div className="text-[11px] sm:text-xs text-slate-500 flex items-center gap-1.5 truncate">
+              <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
                 <span className="truncate">{currentUser.groupName || currentUser.fullName}</span>
                 <span aria-hidden="true">·</span>
                 <button
@@ -140,35 +181,21 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
                   }}
                   className="font-extrabold text-[#EA580C] hover:underline whitespace-nowrap"
                 >
-                  {lang === 'sl' ? 'Nivo' : 'Level'}: {translateSkillLevel(activeLevel, lang)}
+                  {translateSkillLevel(activeLevel, lang)}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Right Compact Glove-Friendly Controls */}
+          {/* Compact Right Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onOpenTeamContacts}
-              aria-label={lang === 'sl' ? 'Številke učiteljev' : 'Instructor phones'}
-              title={lang === 'sl' ? 'Številke učiteljev' : 'Instructor phones'}
-              className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center gap-1.5 hover:bg-slate-200/70 transition whitespace-nowrap"
+              onClick={onOpenAcceptChild}
+              className="min-h-[38px] px-2.5 rounded-xl bg-[#15803D] text-white text-xs font-extrabold inline-flex items-center gap-1 hover:bg-[#166534] transition whitespace-nowrap"
             >
-              <Phone className="w-3.5 h-3.5 text-[#0B1B2B] shrink-0" />
-              <span className="hidden sm:inline">{lang === 'sl' ? 'Učitelji' : 'Team'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowSlopePicker((v) => !v);
-                setShowLevelPicker(false);
-              }}
-              className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center gap-1 hover:bg-slate-200/70 transition max-w-[116px] sm:max-w-none"
-            >
-              <MapPin className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
-              <span className="truncate">{currentUser.currentSlope}</span>
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'sl' ? 'Sprejmi' : 'Accept'}</span>
             </button>
 
             <button
@@ -179,39 +206,158 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
                 setExpandedId(null);
               }}
               aria-label={selectionMode ? t.cancelSelection : t.selectMultiple}
-              className={`min-h-[42px] px-2.5 sm:px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+              className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1 transition whitespace-nowrap ${
                 selectionMode
                   ? 'bg-[#0B1B2B] border-[#0B1B2B] text-white'
                   : 'bg-white border-slate-300 text-[#0B1B2B] hover:bg-slate-50'
               }`}
             >
               {selectionMode ? (
-                <X className="w-4 h-4 shrink-0" />
+                <X className="w-3.5 h-3.5 shrink-0" />
               ) : (
-                <CheckSquare className="w-4 h-4 shrink-0" />
+                <CheckSquare className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="hidden sm:inline">
-                {selectionMode ? t.cancelSelection : t.selectMultiple}
-              </span>
-              <span className="sm:hidden">
-                {selectionMode ? t.cancel : lang === 'sl' ? 'Predaj' : 'Pass'}
-              </span>
+              <span>{selectionMode ? t.cancel : lang === 'sl' ? 'Predaj več' : 'Multi'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenTeamContacts}
+              aria-label={lang === 'sl' ? 'Številke učiteljev' : 'Team phones'}
+              title={lang === 'sl' ? 'Številke učiteljev' : 'Team phones'}
+              className="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center justify-center gap-1 hover:bg-slate-200/70"
+            >
+              <Phone className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">{lang === 'sl' ? 'Učitelji' : 'Team'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowSlopePicker((v) => !v);
+                setShowLevelPicker(false);
+              }}
+              className="min-h-[38px] px-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center gap-1 hover:bg-slate-200/70 max-w-[96px] sm:max-w-none"
+            >
+              <MapPin className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+              <span className="truncate">{currentUser.currentSlope}</span>
             </button>
 
             <button
               type="button"
               onClick={onOpenSos}
-              className="hidden sm:inline-flex min-h-[42px] px-3 rounded-xl bg-red-600 text-white text-xs font-extrabold items-center gap-1.5 hover:bg-red-700 transition whitespace-nowrap"
+              className="hidden sm:inline-flex min-h-[38px] px-2.5 rounded-xl bg-red-600 text-white text-xs font-extrabold items-center gap-1 hover:bg-red-700 whitespace-nowrap"
             >
-              <Siren className="w-4 h-4 shrink-0" />
+              <Siren className="w-3.5 h-3.5 shrink-0" />
               <span>SOS</span>
             </button>
           </div>
         </div>
 
+        {/* Instructor Personal Project & Days Schedule Strip (Always Visible, Expandable to Exact Days) */}
+        {mySchedule.length > 0 && (
+          <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-2 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setShowFullSchedule((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 text-left"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap text-[11px]">
+                <CalendarDays className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <span className="font-extrabold text-[#0B1B2B] shrink-0">
+                  {lang === 'sl' ? 'Moji projekti:' : 'My projects:'}
+                </span>
+                {mySchedule.map((entry, idx) => (
+                  <span key={entry.assignmentId} className="inline-flex items-center gap-1 text-slate-700">
+                    {idx > 0 && <span className="text-slate-300">·</span>}
+                    <strong className="text-[#0B1B2B]">{entry.project.name}</strong>
+                    <span className="text-slate-500">({entry.project.location})</span>
+                    <span className="font-mono font-bold text-[#EA580C]">
+                      {entry.compactDates}
+                    </span>
+                  </span>
+                ))}
+              </div>
+              {showFullSchedule ? (
+                <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+              )}
+            </button>
+
+            {showFullSchedule && (
+              <div className="pt-1.5 border-t border-slate-200 space-y-2">
+                {mySchedule.map((entry) => (
+                  <div
+                    key={entry.assignmentId}
+                    className="rounded-lg bg-white border border-slate-200 px-2.5 py-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-extrabold text-[#0B1B2B]">
+                        {entry.project.name}{' '}
+                        <span className="text-[#EA580C] font-bold">
+                          · {entry.project.location}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] font-bold text-slate-500">
+                        {entry.dates.length} {lang === 'sl' ? 'dni' : 'days'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {entry.dates.map((d) => (
+                        <span
+                          key={d}
+                          className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-mono text-[10px] font-extrabold text-[#15803D]"
+                        >
+                          {formatDateDDMM(d)}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Project Filter Bar (when instructor has kids across multiple projects) */}
+        {mySchedule.length > 1 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setSelectedProjectFilter('ALL')}
+              className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition ${
+                selectedProjectFilter === 'ALL'
+                  ? 'bg-[#0B1B2B] text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {lang === 'sl' ? 'Vsi moji projekti' : 'All my projects'} ({myChildrenAll.length})
+            </button>
+            {mySchedule.map((entry) => {
+              const cnt = myChildrenAll.filter((c) => c.projectId === entry.project.id).length;
+              const active = selectedProjectFilter === entry.project.id;
+              return (
+                <button
+                  key={entry.project.id}
+                  type="button"
+                  onClick={() => setSelectedProjectFilter(entry.project.id)}
+                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition ${
+                    active
+                      ? 'bg-[#EA580C] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {entry.project.name} ({cnt})
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Expandable Group Level Picker */}
         {showLevelPicker && (
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100">
+          <div className="pt-2 border-t border-slate-100">
             <div className="text-[11px] font-bold text-slate-500 mb-1.5">
               {lang === 'sl' ? 'Izberite nivo svoje skupine:' : 'Select your group skill level:'}
             </div>
@@ -226,7 +372,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
                       onChangeGroupLevel(lvl);
                       setShowLevelPicker(false);
                     }}
-                    className={`min-h-[42px] px-2 rounded-xl text-xs font-bold border transition ${
+                    className={`min-h-[38px] px-2 rounded-xl text-xs font-bold border transition ${
                       active
                         ? 'bg-[#EA580C] border-[#EA580C] text-white'
                         : 'bg-slate-50 border-slate-200 text-[#0B1B2B] hover:border-slate-400'
@@ -242,7 +388,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
 
         {/* Inline Expandable Slope Picker */}
         {showSlopePicker && (
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100">
+          <div className="pt-2 border-t border-slate-100">
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
               {SKI_SLOPES.map((slope) => {
                 const active = currentUser.currentSlope === slope;
@@ -254,7 +400,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
                       onChangeSlope(slope);
                       setShowSlopePicker(false);
                     }}
-                    className={`min-h-[44px] px-2.5 rounded-xl text-xs font-bold border transition truncate ${
+                    className={`min-h-[40px] px-2.5 rounded-xl text-xs font-bold border transition truncate ${
                       active
                         ? 'bg-[#EA580C] border-[#EA580C] text-white'
                         : 'bg-slate-50 border-slate-200 text-[#0B1B2B] hover:border-slate-400'
@@ -268,8 +414,8 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
           </div>
         )}
 
-        {/* Single-Row Combined Count & Filter Bar (42px) */}
-        <div className="mt-2.5 grid grid-cols-4 gap-1.5">
+        {/* Single-Row Combined Count & Filter Bar */}
+        <div className="grid grid-cols-4 gap-1.5">
           {(
             [
               ['all', lang === 'sl' ? 'Vsi' : 'All', myChildren.length, false],
@@ -284,7 +430,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`min-h-[42px] px-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 transition whitespace-nowrap ${
+                className={`min-h-[36px] px-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 transition whitespace-nowrap ${
                   active
                     ? isAlert
                       ? 'bg-red-600 text-white'
@@ -319,7 +465,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
             <button
               type="button"
               onClick={() => setSelectedIds(myChildren.map((c) => c.id))}
-              className="min-h-[44px] px-3 rounded-xl bg-white/15 text-xs font-bold hover:bg-white/25 whitespace-nowrap"
+              className="min-h-[40px] px-3 rounded-xl bg-white/15 text-xs font-bold hover:bg-white/25 whitespace-nowrap"
             >
               {lang === 'sl' ? 'Vsi' : 'All'}
             </button>
@@ -327,7 +473,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
               type="button"
               disabled={selectedIds.length === 0}
               onClick={handleBulkHandover}
-              className="min-h-[44px] px-4 rounded-xl bg-[#EA580C] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 hover:bg-[#C2410C] disabled:opacity-40 whitespace-nowrap"
+              className="min-h-[40px] px-4 rounded-xl bg-[#EA580C] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 hover:bg-[#C2410C] disabled:opacity-40 whitespace-nowrap"
             >
               <ArrowRightLeft className="w-4 h-4 shrink-0" />
               <span>{lang === 'sl' ? 'Predaj zdaj' : 'Hand Over'}</span>
@@ -336,52 +482,70 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
         </div>
       )}
 
-      {/* Compact 1-Line Special-Needs Logo Legend */}
-      <div className="px-1 flex items-center flex-wrap gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-500">
+      {/* Tiny 1-Line Compact Icon Legend */}
+      <div className="px-1 flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[10px] font-semibold text-slate-500">
         <span className="inline-flex items-center gap-1">
-          <HeartPulse className="w-3.5 h-3.5 text-red-600 shrink-0" />
-          <span>{lang === 'sl' ? 'Zdravje / SOS' : 'Medical / SOS'}</span>
+          <HeartPulse className="w-3 h-3 text-red-600 shrink-0" />
+          <span>SOS</span>
         </span>
         <span className="inline-flex items-center gap-1">
-          <CableCar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-          <span>{lang === 'sl' ? 'Sedežnica' : 'Chairlift escort'}</span>
+          <CableCar className="w-3 h-3 text-amber-800 shrink-0" />
+          <span>{lang === 'sl' ? 'Sedežnica' : 'Chairlift'}</span>
         </span>
         <span className="inline-flex items-center gap-1">
-          <Backpack className="w-3.5 h-3.5 text-[#0B1B2B] shrink-0" />
-          <span>{lang === 'sl' ? 'Izposoja opreme' : 'Rental gear'}</span>
+          <Backpack className="w-3 h-3 text-[#0B1B2B] shrink-0" />
+          <span>{lang === 'sl' ? 'Izposoja' : 'Rental'}</span>
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="font-mono font-extrabold text-amber-800">€</span>
-          <span>{lang === 'sl' ? 'Neplačano (klik za gotovino)' : 'Unpaid (tap for cash)'}</span>
+          <span>{lang === 'sl' ? 'Rumeno = neplačano (klik za gotovino)' : 'Amber = unpaid (tap for cash)'}</span>
         </span>
       </div>
 
       {/* Compact Glanceable Child Roster */}
       {filteredChildren.length === 0 ? (
-        <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center">
-          <Users className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+        <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center space-y-3">
+          <Users className="w-9 h-9 text-slate-300 mx-auto" />
           <p className="text-sm font-bold text-[#0B1B2B]">{t.noChildrenFound}</p>
+          <button
+            type="button"
+            onClick={onOpenAcceptChild}
+            className="min-h-[42px] px-4 rounded-xl bg-[#15803D] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{lang === 'sl' ? 'Sprejmi otroka na moji lokaciji' : 'Accept child at my location'}</span>
+          </button>
         </div>
       ) : (
         <section className="rounded-2xl bg-white border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-          {filteredChildren.map((child) => (
-            <CompactChildRow
-              key={child.id}
-              child={child}
-              lang={lang}
-              expanded={expandedId === child.id}
-              selectionMode={selectionMode}
-              isSelected={selectedIds.includes(child.id)}
-              onToggleExpand={toggleExpand}
-              onToggleSelect={toggleSelect}
-              onCheckIn={onCheckIn}
-              onCheckOut={onCheckOut}
-              onOpenHandover={(c) => onOpenHandover([c])}
-              onOpenProgress={onOpenProgress}
-              onOpenCashPayment={onOpenCashPayment}
-              onOpenDetail={onOpenChildDetail}
-            />
-          ))}
+          {filteredChildren.map((child) => {
+            const sameLocInstructors = activeInstructors.filter(
+              (inst) =>
+                checkChildInstructorEligibility(child, inst, projects, assignments).allowed,
+            );
+            return (
+              <CompactChildRow
+                key={child.id}
+                child={child}
+                project={projectMap.get(child.projectId)}
+                sameLocationInstructors={sameLocInstructors}
+                lang={lang}
+                expanded={expandedId === child.id}
+                selectionMode={selectionMode}
+                isSelected={selectedIds.includes(child.id)}
+                onToggleExpand={toggleExpand}
+                onToggleSelect={toggleSelect}
+                onCheckIn={onCheckIn}
+                onCheckOut={onCheckOut}
+                onOpenHandover={(c) => onOpenHandover([c])}
+                onQuickSwitchGroup={onQuickSwitchGroup}
+                onQuickSetLevel={onQuickSetLevel}
+                onOpenProgress={onOpenProgress}
+                onOpenCashPayment={onOpenCashPayment}
+                onOpenDetail={onOpenChildDetail}
+              />
+            );
+          })}
         </section>
       )}
     </div>

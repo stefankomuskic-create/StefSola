@@ -15,11 +15,12 @@ import {
   Ticket,
 } from 'lucide-react';
 import { DICTIONARY, translateScheduleSlot, translateSkillLevel, translateStatus } from '../data/i18n';
-import type { ChildRecord, Language } from '../types/skiSchool';
-import { formatDateRangeDDMM } from '../utils/dateFormat';
+import type { ChildRecord, Language, SkiProject } from '../types/skiSchool';
+import { formatBirthDate, formatDateRangeDDMM } from '../utils/dateFormat';
 
 interface ChildCardProps {
   child: ChildRecord;
+  project?: SkiProject;
   lang: Language;
   selectionMode?: boolean;
   isSelected?: boolean;
@@ -35,6 +36,7 @@ interface ChildCardProps {
 
 export const ChildCard: React.FC<ChildCardProps> = ({
   child,
+  project,
   lang,
   selectionMode = false,
   isSelected = false,
@@ -104,12 +106,17 @@ export const ChildCard: React.FC<ChildCardProps> = ({
                 <span className="font-mono text-xs text-slate-400 tabular-nums">
                   {child.id}
                 </span>
+                {project && (
+                  <span className="text-xs font-extrabold text-[#EA580C]">
+                    · {project.name} ({project.location})
+                  </span>
+                )}
               </div>
 
-              {/* Unboxed Metadata Line */}
+              {/* Unboxed Metadata Line with Birth Details */}
               <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-sm text-slate-600">
                 <span className="tabular-nums font-medium">
-                  {child.age} {t.ageYears}
+                  {child.age} {t.ageYears} ({formatBirthDate(child.birthDate)})
                 </span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span>{child.groupName}</span>

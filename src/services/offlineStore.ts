@@ -1,4 +1,9 @@
-import { DEFAULT_CONFIG, INITIAL_DATABASE } from '../data/seedData';
+import {
+  DEFAULT_CONFIG,
+  INITIAL_ASSIGNMENTS,
+  INITIAL_DATABASE,
+  INITIAL_PROJECTS,
+} from '../data/seedData';
 import type {
   AttendanceStatus,
   AuditEvent,
@@ -13,7 +18,7 @@ import type {
 } from '../types/skiSchool';
 
 const STORAGE_KEYS = {
-  DB: 'stefsola_db_v3',
+  DB: 'stefsola_db_v4',
   SESSION: 'alpinsola_session_v1',
   CONFIG: 'alpinsola_config_v1',
   LANG: 'alpinsola_lang_v1',
@@ -42,7 +47,12 @@ export function estimateDefaultPriceEur(slot: ScheduleSlot): number {
   return 65;
 }
 
-function migrateChild(child: Partial<ChildRecord>): ChildRecord {
+function estimateBirthDateFromAge(age: number): string {
+  const yr = Math.max(2005, new Date().getFullYear() - (age || 7));
+  return `${yr}-05-15`;
+}
+
+function migrateChild(child: Partial<ChildRecord>, defaultProjectId = 'PRJ-KG'): ChildRecord {
   const fallbackDate = getTodayIsoDate();
   const slot = normalizeScheduleSlot(child.scheduleSlot);
   const defaultTimes: Record<ScheduleSlot, [string, string]> = {
@@ -57,10 +67,13 @@ function migrateChild(child: Partial<ChildRecord>): ChildRecord {
     typeof child.priceEur === 'number' && Number.isFinite(child.priceEur)
       ? child.priceEur
       : estimateDefaultPriceEur(slot);
+  const age = Number(child.age) || 6;
   return {
     id: child.id || `OTR-${Date.now()}`,
     fullName: child.fullName || '',
-    age: Number(child.age) || 6,
+    age,
+    birthDate: child.birthDate || estimateBirthDateFromAge(age),
+    projectId: child.projectId || defaultProjectId,
     parentName: child.parentName || '',
     parentPhone: child.parentPhone || '',
     secondaryPhone: child.secondaryPhone || '',
@@ -97,13 +110,27 @@ export function loadLocalDatabase(): SkiSchoolDatabase {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.DB);
     if (!raw) return structuredClone(INITIAL_DATABASE);
-    const parsed = JSON.parse(raw) as SkiSchoolDatabase;
+    const parsed = JSON.parse(raw) as Partial<SkiSchoolDatabase>;
     if (!Array.isArray(parsed.users) || !Array.isArray(parsed.children)) {
       return structuredClone(INITIAL_DATABASE);
     }
+    const projects =
+      Array.isArray(parsed.projects) && parsed.projects.length > 0
+        ? parsed.projects
+        : structuredClone(INITIAL_PROJECTS);
+    const assignments = Array.isArray(parsed.assignments)
+      ? parsed.assignments
+      : structuredClone(INITIAL_ASSIGNMENTS);
+    const defaultProjId = projects[0]?.id || 'PRJ-KG';
+
     return {
-      ...parsed,
-      children: parsed.children.map((c) => migrateChild(c)),
+      projects,
+      assignments,
+      users: parsed.users,
+      children: parsed.children.map((c) => migrateChild(c, defaultProjId)),
+      history: Array.isArray(parsed.history) ? parsed.history : [],
+      queue: Array.isArray(parsed.queue) ? parsed.queue : [],
+      lastSyncedAt: parsed.lastSyncedAt ?? null,
     };
   } catch {
     return structuredClone(INITIAL_DATABASE);
@@ -252,6 +279,8 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
         id: c.ID_Otroka || '',
         fullName: c.Ime_Priimek || '',
         age: Number(c.Starost) || 6,
+        birthDate: c.Datum_Rojstva || '',
+        projectId: c.Projekt_ID || 'PRJ-KG',
         parentName: c.Ime_Starsa || '',
         parentPhone: c.Telefon_Starsa || '',
         secondaryPhone: c.Sekundarni_Telefon || '',

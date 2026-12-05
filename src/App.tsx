@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   Calculator,
   Calendar,
   CloudOff,
@@ -14,7 +15,9 @@ import {
   Users,
   Wifi,
   WifiOff,
+  Zap,
 } from 'lucide-react';
+import { AcceptChildModal } from './components/AcceptChildModal';
 import { AddEditChildModal } from './components/AddEditChildModal';
 import { AddInstructorModal } from './components/AddInstructorModal';
 import { AuditHistoryView } from './components/AuditHistoryView';
@@ -27,8 +30,20 @@ import { HandoverModal } from './components/HandoverModal';
 import { ImportChildrenModal, type ImportSubmission } from './components/ImportChildrenModal';
 import { InstructorView } from './components/InstructorView';
 import { LoginScreen } from './components/LoginScreen';
-import { ManagerDashboard } from './components/ManagerDashboard';
+import {
+  ManagerDashboard,
+  type ManagerExternalNavigation,
+} from './components/ManagerDashboard';
+import {
+  buildManagerAlerts,
+  ManagerNotificationsModal,
+} from './components/ManagerNotificationsModal';
+import {
+  ManagerShortcutsModal,
+  type ManagerShortcutActions,
+} from './components/ManagerShortcutsModal';
 import { PayrollView } from './components/PayrollView';
+import { ProjectManagementModal } from './components/ProjectManagementModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SheetsAndApkHub } from './components/SheetsAndApkHub';
 import { SosModal } from './components/SosModal';
@@ -38,6 +53,7 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   fetchFromGoogleSheets,
   formatSlovenianTimestamp,
+  getTodayIsoDate,
   loadLocalDatabase,
   loadSavedSession,
   loadSchoolConfig,
@@ -54,9 +70,17 @@ import type {
   ScheduleSlot,
   SchoolConfig,
   SkillLevel,
+  SkiProject,
   SkiSchoolDatabase,
   UserAccount,
 } from './types/skiSchool';
+import { formatBirthDate, formatDateDDMM } from './utils/dateFormat';
+import {
+  checkBatchEligibility,
+  checkChildInstructorEligibility,
+  findInstructorLocationConflicts,
+  formatConflictSummary,
+} from './utils/projectRules';
 
 type ActiveSection = 'field' | 'manager' | 'calendar' | 'payroll' | 'history' | 'sheets';
 
@@ -90,6 +114,12 @@ export default function App() {
   const [showAddChildModal, setShowAddChildModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showAddInstructorModal, setShowAddInstructorModal] = useState(false);
+  const [showAcceptChildModal, setShowAcceptChildModal] = useState(false);
+  const [projectManagerInitialId, setProjectManagerInitialId] = useState<string | null>(null);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+  const [managerExtNav, setManagerExtNav] = useState<ManagerExternalNavigation | null>(null);
 
   const t = DICTIONARY[lang];
 
@@ -135,9 +165,12 @@ export default function App() {
           const pullRes = await fetchFromGoogleSheets(config);
           if (pullRes.ok && pullRes.children && pullRes.users && pullRes.history) {
             setDb((prev) => ({
+              ...prev,
               users: pullRes.users!.length > 0 ? pullRes.users! : prev.users,
               children: pullRes.children!.length > 0 ? pullRes.children! : prev.children,
               history: pullRes.history!.length > 0 ? pullRes.history! : prev.history.map((h) => ({ ...h, synced: true })),
+              projects: prev.projects,
+              assignments: prev.assignments,
               queue: [],
               lastSyncedAt: nowTs,
             }));
@@ -311,6 +344,18 @@ export default function App() {
     note: string,
   ) => {
     if (!activeUserRecord || !handoverTargets || handoverTargets.length === 0) return;
+
+    const eligibility = checkBatchEligibility(
+      handoverTargets,
+      targetInstructor,
+      db.projects,
+      db.assignments,
+    );
+    if (!eligibility.allowed) {
+      showToast(lang === 'sl' ? eligibility.reasonSl : eligibility.reasonEn, 'error');
+      return;
+    }
+
     const targets = handoverTargets;
     setHandoverTargets(null);
 
@@ -474,6 +519,243 @@ export default function App() {
     );
   };
 
+  const handleQuickSwitchGroup = (child: ChildRecord, targetInstructor: UserAccount) => {
+    if (!activeUserRecord) return;
+    const check = checkChildInstructorEligibility(
+      child,
+      targetInstructor,
+      db.projects,
+      db.assignments,
+    );
+    if (!check.allowed) {
+      showToast(lang === 'sl' ? check.reasonSl : check.reasonEn, 'error');
+      return;
+    }
+
+    enqueueAndSync(
+      (prev, eventId, ts) => {
+        const audit: AuditEvent = {
+          id: eventId,
+          timestamp: ts,
+          childId: child.id,
+          childName: child.fullName,
+          fromInstructor: child.currentInstructorName || 'Nerazporejeno',
+          toInstructor: targetInstructor.fullName,
+          triggeredBy: activeUserRecord.fullName,
+          note:
+            lang === 'sl'
+              ? `Menjava skupine → ${targetInstructor.groupName || targetInstructor.fullName}`
+              : `Group switch → ${targetInstructor.groupName || targetInstructor.fullName}`,
+          eventType: 'PREDAJA',
+          synced: false,
+        };
+        return {
+          ...prev,
+          children: prev.children.map((c) =>
+            c.id === child.id
+              ? {
+                  ...c,
+                  currentInstructorId: targetInstructor.id,
+                  currentInstructorName: targetInstructor.fullName,
+                  groupName: targetInstructor.groupName || c.groupName,
+                  slopeLocation: targetInstructor.currentSlope,
+                  skillLevel:
+                    c.skillLevel === 'Neznan' && targetInstructor.groupLevel
+                      ? targetInstructor.groupLevel
+                      : c.skillLevel,
+                  lastUpdated: ts,
+                }
+              : c,
+          ),
+          history: [audit, ...prev.history],
+        };
+      },
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'handover',
+        createdAt: ts,
+        summarySl: `Menjava skupine: ${child.fullName} → ${targetInstructor.fullName}`,
+        summaryEn: `Group switch: ${child.fullName} → ${targetInstructor.fullName}`,
+        payload: {
+          childIds: [child.id],
+          fromInstructorName: child.currentInstructorName || activeUserRecord.fullName,
+          toInstructorId: targetInstructor.id,
+          toInstructorName: targetInstructor.fullName,
+          slope: targetInstructor.currentSlope,
+          triggeredBy: activeUserRecord.fullName,
+          note: `Menjava skupine → ${targetInstructor.groupName || targetInstructor.fullName}`,
+          timestamp: ts,
+        },
+      }),
+      lang === 'sl'
+        ? `${child.fullName} premeščen/a v skupino ${targetInstructor.groupName || targetInstructor.fullName}.`
+        : `${child.fullName} moved to ${targetInstructor.groupName || targetInstructor.fullName}.`,
+    );
+  };
+
+  const handleAcceptChildren = (childrenToAccept: ChildRecord[], note: string) => {
+    if (!activeUserRecord || childrenToAccept.length === 0) return;
+
+    const validTargets = childrenToAccept.filter(
+      (c) =>
+        checkChildInstructorEligibility(c, activeUserRecord, db.projects, db.assignments).allowed,
+    );
+    if (validTargets.length === 0) {
+      showToast(
+        lang === 'sl'
+          ? 'Otroka ni mogoče sprejeti — napačna lokacija.'
+          : 'Cannot accept student — wrong location.',
+        'error',
+      );
+      return;
+    }
+
+    setShowAcceptChildModal(false);
+
+    enqueueAndSync(
+      (prev, eventId, ts) => {
+        const targetIds = new Set(validTargets.map((c) => c.id));
+        const newEvents: AuditEvent[] = validTargets.map((c, idx) => ({
+          id: idx === 0 ? eventId : `${eventId}_${idx}`,
+          timestamp: ts,
+          childId: c.id,
+          childName: c.fullName,
+          fromInstructor: c.currentInstructorName || 'Nerazporejeno',
+          toInstructor: activeUserRecord.fullName,
+          triggeredBy: activeUserRecord.fullName,
+          note:
+            note ||
+            (lang === 'sl'
+              ? `Sprejem otroka (${activeUserRecord.groupName || activeUserRecord.fullName})`
+              : `Accepted student (${activeUserRecord.groupName || activeUserRecord.fullName})`),
+          eventType: 'PREDAJA',
+          synced: false,
+        }));
+
+        return {
+          ...prev,
+          children: prev.children.map((c) =>
+            targetIds.has(c.id)
+              ? {
+                  ...c,
+                  currentInstructorId: activeUserRecord.id,
+                  currentInstructorName: activeUserRecord.fullName,
+                  groupName: activeUserRecord.groupName || c.groupName,
+                  slopeLocation: activeUserRecord.currentSlope,
+                  lastUpdated: ts,
+                }
+              : c,
+          ),
+          history: [...newEvents, ...prev.history],
+        };
+      },
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'handover',
+        createdAt: ts,
+        summarySl: `Sprejem (${validTargets.length}) → ${activeUserRecord.fullName}`,
+        summaryEn: `Accept (${validTargets.length}) → ${activeUserRecord.fullName}`,
+        payload: {
+          childIds: validTargets.map((c) => c.id),
+          fromInstructorName: validTargets[0]?.currentInstructorName || 'Nerazporejeno',
+          toInstructorId: activeUserRecord.id,
+          toInstructorName: activeUserRecord.fullName,
+          slope: activeUserRecord.currentSlope,
+          triggeredBy: activeUserRecord.fullName,
+          note,
+          timestamp: ts,
+        },
+      }),
+      lang === 'sl'
+        ? `Sprejeto v skupino: ${validTargets.length} ${validTargets.length === 1 ? 'otrok' : 'otrok'}.`
+        : `Accepted ${validTargets.length} student(s) into your group.`,
+    );
+  };
+
+  const handleCreateProject = (proj: Omit<SkiProject, 'id'>) => {
+    const newId = `PRJ-${Date.now().toString().slice(-4)}`;
+    const fullProject: SkiProject = { ...proj, id: newId };
+    enqueueAndSync(
+      (prev) => ({
+        ...prev,
+        projects: [...prev.projects, fullProject],
+      }),
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'upsert_project',
+        createdAt: ts,
+        summarySl: `Nov projekt: ${fullProject.name} (${fullProject.location})`,
+        summaryEn: `New project: ${fullProject.name} (${fullProject.location})`,
+        payload: { project: fullProject, timestamp: ts },
+      }),
+      lang === 'sl'
+        ? `Projekt "${fullProject.name}" (${fullProject.location}) je ustvarjen.`
+        : `Project "${fullProject.name}" (${fullProject.location}) created.`,
+    );
+  };
+
+  const handleSaveInstructorProjectDates = (
+    instructorId: string,
+    project: SkiProject,
+    dates: string[],
+  ) => {
+    const conflicts = findInstructorLocationConflicts(
+      instructorId,
+      project,
+      dates,
+      db.assignments,
+      db.projects,
+    );
+    if (conflicts.length > 0) {
+      showToast(formatConflictSummary(conflicts, lang), 'error');
+      return;
+    }
+
+    const instructor = db.users.find((u) => u.id === instructorId);
+    const sortedDates = [...dates].sort();
+
+    enqueueAndSync(
+      (prev) => {
+        const remaining = prev.assignments.filter(
+          (a) => !(a.instructorId === instructorId && a.projectId === project.id),
+        );
+        const nextAssignments =
+          sortedDates.length > 0
+            ? [
+                ...remaining,
+                {
+                  id: `ASN-${instructorId}-${project.id}`,
+                  instructorId,
+                  projectId: project.id,
+                  location: project.location,
+                  dates: sortedDates,
+                },
+              ]
+            : remaining;
+        return {
+          ...prev,
+          assignments: nextAssignments,
+        };
+      },
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'upsert_assignment',
+        createdAt: ts,
+        summarySl: `Razpored učitelja: ${instructor?.fullName || instructorId} → ${project.name} (${sortedDates.length} dni)`,
+        summaryEn: `Instructor schedule: ${instructor?.fullName || instructorId} → ${project.name} (${sortedDates.length}d)`,
+        payload: {
+          instructorId,
+          projectId: project.id,
+          dates: sortedDates,
+          timestamp: ts,
+        },
+      }),
+      lang === 'sl'
+        ? `Razpored za ${instructor?.fullName || instructorId} (${project.location}) posodobljen.`
+        : `Schedule for ${instructor?.fullName || instructorId} (${project.location}) updated.`,
+    );
+  };
+
   const handleImportChildren = (submission: ImportSubmission) => {
     setShowImportModal(false);
     const { toCreate, toMerge } = submission;
@@ -523,6 +805,8 @@ export default function App() {
           return {
             ...existing,
             age: inc.age || existing.age,
+            birthDate: existing.birthDate || inc.birthDate,
+            projectId: existing.projectId || inc.projectId,
             parentName: inc.parentName && !inc.parentName.includes('(uvoz)') ? inc.parentName : existing.parentName,
             parentPhone:
               inc.parentPhone && inc.parentPhone !== '+38641000000'
@@ -750,6 +1034,349 @@ export default function App() {
     saveSchoolConfig(next);
   };
 
+  const handleBulkCheckIn = useCallback(
+    (targets: ChildRecord[]) => {
+      if (!activeUserRecord || targets.length === 0) return;
+      enqueueAndSync(
+        (prev, eventId, ts) => {
+          const targetIds = new Set(targets.map((c) => c.id));
+          const events: AuditEvent[] = targets.map((c, idx) => ({
+            id: idx === 0 ? eventId : `${eventId}_bi_${idx}`,
+            timestamp: ts,
+            childId: c.id,
+            childName: c.fullName,
+            fromInstructor: 'Starši',
+            toInstructor: c.currentInstructorName || activeUserRecord.fullName,
+            triggeredBy: activeUserRecord.fullName,
+            note: 'Skupinski jutranji prevzem (Vodja)',
+            eventType: 'PREVZEM',
+            synced: false,
+          }));
+          return {
+            ...prev,
+            children: prev.children.map((c) =>
+              targetIds.has(c.id)
+                ? { ...c, status: 'Na snegu', checkInTime: ts, checkOutTime: '', lastUpdated: ts }
+                : c,
+            ),
+            history: [...events, ...prev.history],
+          };
+        },
+        (eventId, ts) => ({
+          id: eventId,
+          action: 'checkin',
+          createdAt: ts,
+          summarySl: `Skupinski prevzem (${targets.length} otrok)`,
+          summaryEn: `Bulk check-in (${targets.length} students)`,
+          payload: { childIds: targets.map((c) => c.id), triggeredBy: activeUserRecord.fullName, timestamp: ts },
+        }),
+        lang === 'sl'
+          ? `Skupinski prevzem opravljen za ${targets.length} otrok.`
+          : `Checked in ${targets.length} students.`,
+      );
+    },
+    [activeUserRecord, enqueueAndSync, lang],
+  );
+
+  const handleBulkCheckOut = useCallback(
+    (targets: ChildRecord[]) => {
+      if (!activeUserRecord || targets.length === 0) return;
+      enqueueAndSync(
+        (prev, eventId, ts) => {
+          const targetIds = new Set(targets.map((c) => c.id));
+          const events: AuditEvent[] = targets.map((c, idx) => ({
+            id: idx === 0 ? eventId : `${eventId}_bo_${idx}`,
+            timestamp: ts,
+            childId: c.id,
+            childName: c.fullName,
+            fromInstructor: c.currentInstructorName || activeUserRecord.fullName,
+            toInstructor: 'Starši',
+            triggeredBy: activeUserRecord.fullName,
+            note: 'Zaključek dneva — skupinska oddaja staršem (Vodja)',
+            eventType: 'ODDAJA',
+            synced: false,
+          }));
+          return {
+            ...prev,
+            children: prev.children.map((c) =>
+              targetIds.has(c.id)
+                ? { ...c, status: 'Predan staršem', checkOutTime: ts, lastUpdated: ts }
+                : c,
+            ),
+            history: [...events, ...prev.history],
+          };
+        },
+        (eventId, ts) => ({
+          id: eventId,
+          action: 'checkout',
+          createdAt: ts,
+          summarySl: `Zaključek dneva — oddaja (${targets.length} otrok)`,
+          summaryEn: `Bulk check-out (${targets.length} students)`,
+          payload: { childIds: targets.map((c) => c.id), triggeredBy: activeUserRecord.fullName, timestamp: ts },
+        }),
+        lang === 'sl'
+          ? `Zaključek dneva: ${targets.length} otrok označenih kot predani staršem.`
+          : `End of day: ${targets.length} students checked out to parents.`,
+      );
+    },
+    [activeUserRecord, enqueueAndSync, lang],
+  );
+
+  const handleQuickTogglePaidTransfer = useCallback(
+    (child: ChildRecord) => {
+      if (!activeUserRecord) return;
+      const nextPaid = !child.paid;
+      enqueueAndSync(
+        (prev, eventId, ts) => {
+          const audit: AuditEvent = {
+            id: eventId,
+            timestamp: ts,
+            childId: child.id,
+            childName: child.fullName,
+            fromInstructor: 'Starši',
+            toInstructor: activeUserRecord.fullName,
+            triggeredBy: activeUserRecord.fullName,
+            note: nextPaid
+              ? `Plačilo potrjeno (Nakazilo): ${child.priceEur} €`
+              : 'Status plačila spremenjen v Neplačano',
+            eventType: 'PLACILO',
+            synced: false,
+          };
+          return {
+            ...prev,
+            children: prev.children.map((c) =>
+              c.id === child.id
+                ? {
+                    ...c,
+                    paid: nextPaid,
+                    paymentMethod: nextPaid ? 'NAKAZILO' : 'NEPLACANO',
+                    paidAt: nextPaid ? ts : '',
+                    lastUpdated: ts,
+                  }
+                : c,
+            ),
+            history: [audit, ...prev.history],
+          };
+        },
+        (eventId, ts) => ({
+          id: eventId,
+          action: 'update_schedule',
+          createdAt: ts,
+          summarySl: nextPaid
+            ? `Plačano (Nakazilo): ${child.fullName}`
+            : `Neplačano: ${child.fullName}`,
+          summaryEn: nextPaid
+            ? `Paid (Transfer): ${child.fullName}`
+            : `Unpaid: ${child.fullName}`,
+          payload: { childId: child.id, paid: nextPaid, timestamp: ts },
+        }),
+        nextPaid
+          ? lang === 'sl'
+            ? `Plačilo (nakazilo) za ${child.fullName} potrjeno.`
+            : `Transfer payment confirmed for ${child.fullName}.`
+          : lang === 'sl'
+            ? `${child.fullName} označen/a kot neplačano.`
+            : `${child.fullName} marked unpaid.`,
+      );
+    },
+    [activeUserRecord, enqueueAndSync, lang],
+  );
+
+  const handleQuickToggleSkiPass = useCallback(
+    (child: ChildRecord) => {
+      const nextPass = !child.hasSkiPass;
+      enqueueAndSync(
+        (prev, _eventId, ts) => ({
+          ...prev,
+          children: prev.children.map((c) =>
+            c.id === child.id ? { ...c, hasSkiPass: nextPass, lastUpdated: ts } : c,
+          ),
+        }),
+        (eventId, ts) => ({
+          id: eventId,
+          action: 'update_schedule',
+          createdAt: ts,
+          summarySl: `Smučarska karta (${nextPass ? 'DA' : 'NE'}): ${child.fullName}`,
+          summaryEn: `Ski pass (${nextPass ? 'YES' : 'NO'}): ${child.fullName}`,
+          payload: { childId: child.id, hasSkiPass: nextPass, timestamp: ts },
+        }),
+        nextPass
+          ? lang === 'sl'
+            ? `Smučarska karta urejena za ${child.fullName}.`
+            : `Ski pass confirmed for ${child.fullName}.`
+          : lang === 'sl'
+            ? `${child.fullName} označen/a brez smučarske karte.`
+            : `${child.fullName} marked missing ski pass.`,
+      );
+    },
+    [enqueueAndSync, lang],
+  );
+
+  const handleQuickToggleRental = useCallback(
+    (child: ChildRecord) => {
+      const nextRental = !child.rentalEquipment;
+      enqueueAndSync(
+        (prev, _eventId, ts) => ({
+          ...prev,
+          children: prev.children.map((c) =>
+            c.id === child.id ? { ...c, rentalEquipment: nextRental, lastUpdated: ts } : c,
+          ),
+        }),
+        (eventId, ts) => ({
+          id: eventId,
+          action: 'update_progress',
+          createdAt: ts,
+          summarySl: `Izposoja opreme (${nextRental ? 'DA' : 'NE'}): ${child.fullName}`,
+          summaryEn: `Rental equipment (${nextRental ? 'YES' : 'NO'}): ${child.fullName}`,
+          payload: { childId: child.id, rentalEquipment: nextRental, timestamp: ts },
+        }),
+        nextRental
+          ? lang === 'sl'
+            ? `${child.fullName}: označena izposoja opreme.`
+            : `${child.fullName}: marked as rental gear.`
+          : lang === 'sl'
+            ? `${child.fullName}: označena lastna oprema.`
+            : `${child.fullName}: marked as own gear.`,
+      );
+    },
+    [enqueueAndSync, lang],
+  );
+
+  const handleExportAllRosterCsv = useCallback(() => {
+    const projectMap = new Map(db.projects.map((p) => [p.id, p]));
+    const headers = [
+      'ID', 'Ime_Priimek', 'Datum_Rojstva', 'Starost', 'Projekt', 'Lokacija', 'Skupina', 'Ucitelj',
+      'Proga', 'Status', 'Zacetek_Datum', 'Konec_Datum', 'Termin', 'Ura_Od', 'Ura_Do',
+      'Placano', 'Smucarska_Karta', 'Izposoja', 'SOS_Opomba', 'Sedeznica',
+      'Stopnja', 'Stars', 'Telefon_Starsa',
+    ];
+    const escape = (v: string | number | boolean) => `"${String(v).replace(/"/g, '""')}"`;
+    const rows = db.children.map((c) => {
+      const p = projectMap.get(c.projectId);
+      return [
+        c.id, c.fullName, formatBirthDate(c.birthDate), c.age,
+        p?.name || '', p?.location || '', c.groupName, c.currentInstructorName || 'Nerazporejeno',
+        c.slopeLocation, c.status, formatDateDDMM(c.startDate), formatDateDDMM(c.endDate),
+        c.scheduleSlot, c.startTime, c.endTime, c.paid ? 'DA' : 'NE', c.hasSkiPass ? 'DA' : 'NE',
+        c.rentalEquipment ? 'DA' : 'NE', c.medicalNote, c.chairliftEscort ? 'DA' : 'NE',
+        c.skillLevel, c.parentName, c.parentPhone,
+      ];
+    });
+    const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `StefSola_Vsi_Otroci_${formatDateDDMM(getTodayIsoDate())}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [db.children, db.projects]);
+
+  const jumpManager = useCallback((patch: Omit<ManagerExternalNavigation, 'nonce'>) => {
+    setActiveSection('manager');
+    setManagerExtNav({ nonce: Date.now(), ...patch });
+  }, []);
+
+  const isManager = activeUserRecord?.role === 'MANAGER';
+
+  // Keyboard shortcut Ctrl+K / Cmd+K for Manager Shortcuts Menu
+  useEffect(() => {
+    if (!isManager) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowShortcutsModal((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isManager]);
+
+  const managerAlerts = useMemo(
+    () =>
+      buildManagerAlerts({
+        childrenList: db.children,
+        users: db.users,
+        projects: db.projects,
+        assignments: db.assignments,
+        history: db.history,
+        queue: db.queue,
+        lang,
+        actions: {
+          onJumpLiveOnSnow: () => jumpManager({ tab: 'roster', scopeMode: 'live' }),
+          onBulkCheckOutAll: handleBulkCheckOut,
+          onJumpUnassigned: () =>
+            jumpManager({ tab: 'roster', scopeMode: 'project', quickFilter: 'UNASSIGNED' }),
+          onJumpPayments: () =>
+            jumpManager({ tab: 'operations', operationsSubTab: 'payments' }),
+          onJumpPasses: () =>
+            jumpManager({ tab: 'operations', operationsSubTab: 'passes' }),
+          onJumpSafety: () =>
+            jumpManager({ tab: 'operations', operationsSubTab: 'safety' }),
+          onOpenProjectManager: () => setProjectManagerInitialId('ALL'),
+          onSyncNow: () => syncWithCloud(false),
+          onOpenHistory: () => setActiveSection('history'),
+        },
+      }),
+    [db, lang, jumpManager, handleBulkCheckOut, syncWithCloud],
+  );
+
+  const activeAlertCount = useMemo(
+    () => managerAlerts.filter((a) => !dismissedAlertIds.includes(a.id)).length,
+    [managerAlerts, dismissedAlertIds],
+  );
+
+  const todayIso = getTodayIsoDate();
+  const onSnowAll = useMemo(
+    () => db.children.filter((c) => c.status === 'Na snegu'),
+    [db.children],
+  );
+  const scheduledTodayReady = useMemo(
+    () =>
+      db.children.filter(
+        (c) =>
+          c.status === 'Prijavljen' &&
+          Boolean(c.currentInstructorId) &&
+          c.startDate <= todayIso &&
+          todayIso <= c.endDate,
+      ),
+    [db.children, todayIso],
+  );
+  const totalUnpaidCount = useMemo(
+    () => db.children.filter((c) => !c.paid).length,
+    [db.children],
+  );
+
+  const managerShortcutActions: ManagerShortcutActions = useMemo(
+    () => ({
+      onAddChild: () => setShowAddChildModal(true),
+      onImportSheets: () => setShowImportModal(true),
+      onOpenProjects: () => setProjectManagerInitialId('ALL'),
+      onAddInstructor: () => setShowAddInstructorModal(true),
+      onOpenCoverage: () => jumpManager({ tab: 'coverage' }),
+      onOpenEquipmentPayments: (focus) =>
+        jumpManager({ tab: 'operations', operationsSubTab: focus || 'payments' }),
+      onOpenCalendar: () => setActiveSection('calendar'),
+      onOpenReports: () => setActiveSection('payroll'),
+      onOpenHistory: () => setActiveSection('history'),
+      onOpenSheetsHub: () => setActiveSection('sheets'),
+      onOpenTeamContacts: () => setShowTeamModal(true),
+      onOpenNotifications: () => setShowNotificationsModal(true),
+      onOpenSos: () => setShowSosModal(true),
+      onBulkCheckInScheduled: () => handleBulkCheckIn(scheduledTodayReady),
+      onBulkCheckOutOnSnow: () => handleBulkCheckOut(onSnowAll),
+      onExportCsv: handleExportAllRosterCsv,
+    }),
+    [
+      jumpManager,
+      handleBulkCheckIn,
+      handleBulkCheckOut,
+      handleExportAllRosterCsv,
+      scheduledTodayReady,
+      onSnowAll,
+    ],
+  );
+
   if (!activeUserRecord) {
     return (
       <LoginScreen
@@ -761,13 +1388,11 @@ export default function App() {
     );
   }
 
-  const isManager = activeUserRecord.role === 'MANAGER';
-
   const navItems: { id: ActiveSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = isManager
     ? [
         { id: 'manager', label: t.officeOverview, icon: LayoutDashboard },
         { id: 'calendar', label: lang === 'sl' ? 'Koledar' : 'Calendar', icon: Calendar },
-        { id: 'payroll', label: lang === 'sl' ? 'Obračun' : 'Payroll', icon: Calculator },
+        { id: 'payroll', label: lang === 'sl' ? 'Poročila' : 'Reports', icon: Calculator },
         { id: 'history', label: t.auditHistory, icon: History },
         { id: 'sheets', label: t.sheetsAndApk, icon: Database },
       ]
@@ -816,13 +1441,37 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-white/10 space-y-3">
+        <div className="p-4 border-t border-white/10 space-y-2.5">
+          {isManager && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowShortcutsModal(true)}
+                className="min-h-[42px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+              >
+                <Zap className="w-3.5 h-3.5 text-[#FDBA74] shrink-0" />
+                <span>{lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNotificationsModal(true)}
+                className="min-h-[42px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+              >
+                <Bell className="w-3.5 h-3.5 text-[#FDBA74] shrink-0" />
+                <span>
+                  {lang === 'sl' ? 'Obvestila' : 'Alerts'}
+                  {activeAlertCount > 0 ? ` (${activeAlertCount})` : ''}
+                </span>
+              </button>
+            </div>
+          )}
+
           <PWAInstallButton lang={lang} />
 
           <button
             type="button"
             onClick={() => setShowSosModal(true)}
-            className="w-full min-h-[48px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 transition"
+            className="w-full min-h-[46px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 transition"
           >
             <Siren className="w-4 h-4 shrink-0" />
             <span>{t.sosTitle}</span>
@@ -862,6 +1511,39 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {isManager && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowShortcutsModal(true)}
+                  aria-label={lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}
+                  className="min-h-[38px] px-2.5 rounded-xl bg-orange-50 border border-orange-200 text-[#EA580C] text-xs font-extrabold inline-flex items-center gap-1 hover:bg-orange-100 whitespace-nowrap"
+                >
+                  <Zap className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowNotificationsModal(true)}
+                  aria-label={lang === 'sl' ? 'Obvestila' : 'Alerts'}
+                  className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition ${
+                    activeAlertCount > 0
+                      ? 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Bell className={`w-4 h-4 shrink-0 ${activeAlertCount > 0 ? 'text-[#EA580C]' : 'text-slate-500'}`} />
+                  {activeAlertCount > 0 && (
+                    <span className="font-mono tabular-nums text-[#EA580C]">
+                      {activeAlertCount}
+                    </span>
+                  )}
+                </button>
+              </>
+            )}
+
             <PWAInstallButton lang={lang} variant="subtle" />
 
             {/* Offline Simulator / Connectivity Toggle */}
@@ -950,13 +1632,19 @@ export default function App() {
           {activeSection === 'field' && (
             <InstructorView
               currentUser={activeUserRecord}
+              users={db.users}
               childrenList={db.children}
+              projects={db.projects}
+              assignments={db.assignments}
               lang={lang}
               onChangeSlope={handleChangeSlope}
               onChangeGroupLevel={handleChangeGroupLevel}
               onCheckIn={handleCheckIn}
               onCheckOut={handleCheckOut}
               onOpenHandover={(children) => setHandoverTargets(children)}
+              onOpenAcceptChild={() => setShowAcceptChildModal(true)}
+              onQuickSwitchGroup={handleQuickSwitchGroup}
+              onQuickSetLevel={handleQuickSetChildLevel}
               onOpenProgress={(child) => setProgressTarget(child)}
               onOpenCashPayment={(child) => setCashPaymentTarget(child)}
               onOpenChildDetail={(child) => setDetailTargetId(child.id)}
@@ -969,16 +1657,29 @@ export default function App() {
             <ManagerDashboard
               users={db.users}
               childrenList={db.children}
+              projects={db.projects}
+              assignments={db.assignments}
+              alertCount={activeAlertCount}
+              externalNav={managerExtNav}
               lang={lang}
               onCheckIn={handleCheckIn}
               onCheckOut={handleCheckOut}
+              onBulkCheckIn={handleBulkCheckIn}
+              onBulkCheckOut={handleBulkCheckOut}
               onOpenHandover={(children) => setHandoverTargets(children)}
               onOpenProgress={(child) => setProgressTarget(child)}
               onOpenSchedule={(child) => setScheduleTarget(child)}
               onOpenChildDetail={(child) => setDetailTargetId(child.id)}
+              onOpenCashPayment={(child) => setCashPaymentTarget(child)}
+              onQuickTogglePaidTransfer={handleQuickTogglePaidTransfer}
+              onQuickToggleSkiPass={handleQuickToggleSkiPass}
+              onQuickToggleRental={handleQuickToggleRental}
               onOpenAddChild={() => setShowAddChildModal(true)}
               onOpenImportChildren={() => setShowImportModal(true)}
               onOpenAddInstructor={() => setShowAddInstructorModal(true)}
+              onOpenProjectManager={(pid) => setProjectManagerInitialId(pid || 'ALL')}
+              onOpenShortcuts={() => setShowShortcutsModal(true)}
+              onOpenNotifications={() => setShowNotificationsModal(true)}
               onQuickSetLevel={handleQuickSetChildLevel}
             />
           )}
@@ -990,6 +1691,8 @@ export default function App() {
                   ? db.children
                   : db.children.filter((c) => c.currentInstructorId === activeUserRecord.id)
               }
+              projects={db.projects}
+              users={db.users}
               lang={lang}
               canEdit={isManager}
               onEditSchedule={(child) => setScheduleTarget(child)}
@@ -1001,6 +1704,9 @@ export default function App() {
             <PayrollView
               users={db.users}
               childrenList={db.children}
+              projects={db.projects}
+              assignments={db.assignments}
+              history={db.history}
               lang={lang}
               onUpdateHourlyRate={handleUpdateHourlyRate}
               onOpenChildDetail={(child) => setDetailTargetId(child.id)}
@@ -1087,10 +1793,37 @@ export default function App() {
         <HandoverModal
           childrenToTransfer={handoverTargets}
           instructors={db.users}
+          projects={db.projects}
+          assignments={db.assignments}
           currentUser={activeUserRecord}
           lang={lang}
           onClose={() => setHandoverTargets(null)}
           onConfirm={handleConfirmHandover}
+        />
+      )}
+
+      {showAcceptChildModal && (
+        <AcceptChildModal
+          currentUser={activeUserRecord}
+          allChildren={db.children}
+          projects={db.projects}
+          assignments={db.assignments}
+          lang={lang}
+          onClose={() => setShowAcceptChildModal(false)}
+          onConfirmAccept={handleAcceptChildren}
+        />
+      )}
+
+      {projectManagerInitialId !== null && (
+        <ProjectManagementModal
+          projects={db.projects}
+          assignments={db.assignments}
+          instructors={db.users}
+          lang={lang}
+          initialProjectId={projectManagerInitialId}
+          onClose={() => setProjectManagerInitialId(null)}
+          onCreateProject={handleCreateProject}
+          onSaveInstructorProjectDates={handleSaveInstructorProjectDates}
         />
       )}
 
@@ -1124,6 +1857,8 @@ export default function App() {
       {showAddChildModal && (
         <AddEditChildModal
           instructors={db.users}
+          projects={db.projects}
+          assignments={db.assignments}
           lang={lang}
           onClose={() => setShowAddChildModal(false)}
           onSave={handleAddChild}
@@ -1143,6 +1878,7 @@ export default function App() {
       {showImportModal && (
         <ImportChildrenModal
           existingChildren={db.children}
+          projects={db.projects}
           lang={lang}
           onClose={() => setShowImportModal(false)}
           onImport={handleImportChildren}
@@ -1152,6 +1888,7 @@ export default function App() {
       {activeDetailChild && (
         <ChildDetailModal
           child={activeDetailChild}
+          project={db.projects.find((p) => p.id === activeDetailChild.projectId)}
           history={db.history}
           lang={lang}
           isManager={isManager}
@@ -1181,6 +1918,31 @@ export default function App() {
           lang={lang}
           onClose={() => setShowAddInstructorModal(false)}
           onSave={handleAddInstructor}
+        />
+      )}
+
+      {showShortcutsModal && isManager && (
+        <ManagerShortcutsModal
+          lang={lang}
+          alertCount={activeAlertCount}
+          unpaidCount={totalUnpaidCount}
+          onSnowCount={onSnowAll.length}
+          scheduledTodayCount={scheduledTodayReady.length}
+          actions={managerShortcutActions}
+          onClose={() => setShowShortcutsModal(false)}
+        />
+      )}
+
+      {showNotificationsModal && isManager && (
+        <ManagerNotificationsModal
+          alerts={managerAlerts}
+          dismissedIds={dismissedAlertIds}
+          onSnowChildren={onSnowAll}
+          lang={lang}
+          onDismiss={(id) => setDismissedAlertIds((prev) => [...prev, id])}
+          onResetDismissed={() => setDismissedAlertIds([])}
+          onBulkCheckOutAll={handleBulkCheckOut}
+          onClose={() => setShowNotificationsModal(false)}
         />
       )}
     </div>
