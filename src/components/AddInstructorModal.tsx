@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
-import { ShieldCheck, UserPlus, Users, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react';
 import { DICTIONARY, SKI_SLOPES, SKILL_LEVELS, translateSkillLevel } from '../data/i18n';
 import type { Language, SkillLevel, UserAccount, UserRole } from '../types/skiSchool';
+import {
+  evaluatePasswordStrength,
+  generateSafePin,
+  generateStrongPassword,
+  validateSafePin,
+  validateStrongPassword,
+  verifyCredential,
+} from '../utils/credentialCrypto';
 
 interface AddInstructorModalProps {
   lang: Language;
@@ -29,9 +37,13 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
   const [groupName, setGroupName] = useState('');
   const [groupLevel, setGroupLevel] = useState<SkillLevel>('Začetnik');
   const [hourlyRateEur, setHourlyRateEur] = useState('25');
+  const [showPassword, setShowPassword] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const passStrength = evaluatePasswordStrength(password);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     const cleanName = fullName.trim();
@@ -47,20 +59,14 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
       );
       return;
     }
-    if (cleanPin.length !== 4) {
-      setError(
-        lang === 'sl'
-          ? 'PIN koda mora vsebovati točno 4 števke.'
-          : 'PIN must be exactly 4 digits.',
-      );
+    const pinErr = validateSafePin(cleanPin, lang);
+    if (pinErr) {
+      setError(pinErr);
       return;
     }
-    if (cleanPassword.length < 4) {
-      setError(
-        lang === 'sl'
-          ? 'Geslo naj ima vsaj 4 znake.'
-          : 'Password must be at least 4 characters.',
-      );
+    const passErr = validateStrongPassword(cleanPassword, lang);
+    if (passErr) {
+      setError(passErr);
       return;
     }
 
@@ -76,14 +82,23 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
       return;
     }
 
-    const duplicatePin = existingUsers.some((u) => u.active && u.pin === cleanPin);
-    if (duplicatePin) {
-      setError(
-        lang === 'sl'
-          ? `PIN koda ${cleanPin} je že dodeljena drugemu aktivnemu uporabniku.`
-          : `PIN ${cleanPin} is already assigned to another active user.`,
-      );
-      return;
+    setChecking(true);
+    try {
+      for (const u of existingUsers) {
+        if (!u.active) continue;
+        const matchesHashed = u.pinHash ? await verifyCredential(cleanPin, u.pinHash) : false;
+        const matchesLegacy = u.pin ? await verifyCredential(cleanPin, u.pin) : false;
+        if (matchesHashed || matchesLegacy) {
+          setError(
+            lang === 'sl'
+              ? 'Ta PIN koda je že dodeljena drugemu aktivnemu uporabniku.'
+              : 'This PIN is already assigned to another active user.',
+          );
+          return;
+        }
+      }
+    } finally {
+      setChecking(false);
     }
 
     onSave({
@@ -126,7 +141,7 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-3.5">
           {/* Role Switcher */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
@@ -195,36 +210,104 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                4-mestni PIN
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block text-xs font-bold text-slate-700">
+                  {lang === 'sl' ? 'Varen PIN (4–6 števk)' : 'Secure PIN (4–6 digits)'}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPin(generateSafePin(6))}
+                  className="text-[11px] font-bold text-[#EA580C] hover:underline inline-flex items-center gap-0.5"
+                >
+                  <KeyRound className="w-3 h-3" />
+                  <span>{lang === 'sl' ? 'Generiraj' : 'Generate'}</span>
+                </button>
+              </div>
               <input
                 type="text"
                 inputMode="numeric"
-                maxLength={4}
-                pattern="\d{4}"
+                maxLength={6}
                 required
                 value={pin}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                placeholder="4821"
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="739482"
                 className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 font-mono text-base font-bold text-[#0B1B2B]"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {t.passwordLabel}
-              </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Najmanj 4 znaki"
-                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 text-sm text-[#0B1B2B]"
-              />
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block text-xs font-bold text-slate-700">
+                  {t.passwordLabel}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPassword(generateStrongPassword(12));
+                    setShowPassword(true);
+                  }}
+                  className="text-[11px] font-bold text-[#EA580C] hover:underline inline-flex items-center gap-0.5"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>{lang === 'sl' ? 'Močno geslo' : 'Generate'}</span>
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={lang === 'sl' ? 'Vsaj 8 znakov (črke + št.)' : 'Min 8 chars (letters + nums)'}
+                  className="w-full min-h-[46px] pl-3.5 pr-10 rounded-xl border border-slate-300 text-sm text-[#0B1B2B]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label="Toggle password visibility"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {password.length > 0 && (
+                <div className="mt-1.5 flex items-center gap-2">
+                  <div className="flex-1 h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        passStrength === 'strong'
+                          ? 'w-full bg-emerald-600'
+                          : passStrength === 'medium'
+                            ? 'w-2/3 bg-amber-500'
+                            : 'w-1/3 bg-red-500'
+                      }`}
+                    />
+                  </div>
+                  <span
+                    className={`text-[10px] font-extrabold ${
+                      passStrength === 'strong'
+                        ? 'text-emerald-700'
+                        : passStrength === 'medium'
+                          ? 'text-amber-700'
+                          : 'text-red-700'
+                    }`}
+                  >
+                    {passStrength === 'strong'
+                      ? lang === 'sl'
+                        ? 'Močno'
+                        : 'Strong'
+                      : passStrength === 'medium'
+                        ? lang === 'sl'
+                          ? 'Srednje'
+                          : 'Medium'
+                        : lang === 'sl'
+                          ? 'Šibko'
+                          : 'Weak'}
+                  </span>
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -239,6 +322,12 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
               />
             </div>
           </div>
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            {lang === 'sl'
+              ? 'Geslo in PIN se pred shranjevanjem kriptografsko zgoščujeta (SHA-256 s soljo) in nikoli nista shranjena v berljivi obliki.'
+              : 'Password and PIN are cryptographically hashed (salted SHA-256) before saving and never stored in plaintext.'}
+          </p>
 
           {role === 'UCITELJ' && (
             <>
@@ -317,7 +406,8 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
             </button>
             <button
               type="submit"
-              className="min-h-[50px] rounded-xl bg-[#0B1B2B] text-white text-sm font-bold hover:bg-slate-800"
+              disabled={checking}
+              className="min-h-[50px] rounded-xl bg-[#0B1B2B] text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-50"
             >
               {t.saveChanges}
             </button>

@@ -16,10 +16,20 @@ import type {
   UserAccount,
   UserRole,
 } from '../types/skiSchool';
+import {
+  hashCredential,
+  isHashedCredential,
+  stripUserSecretsForSession,
+} from '../utils/credentialCrypto';
+
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12-hour field shift session expiry
 
 const STORAGE_KEYS = {
   DB: 'stefsola_db_v4',
+  DEMO_DB: 'stefsola_demo_db_v1',
+  DEMO_MODE: 'stefsola_demo_mode_v1',
   SESSION: 'alpinsola_session_v1',
+  DEMO_SESSION: 'stefsola_demo_session_v1',
   CONFIG: 'alpinsola_config_v1',
   LANG: 'alpinsola_lang_v1',
 };
@@ -146,10 +156,27 @@ export function saveLocalDatabase(db: SkiSchoolDatabase): void {
   }
 }
 
+interface StoredSessionEnvelope {
+  user: UserAccount;
+  expiresAt: number;
+}
+
 export function loadSavedSession(): UserAccount | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.SESSION);
-    return raw ? (JSON.parse(raw) as UserAccount) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredSessionEnvelope | UserAccount;
+    if ('expiresAt' in parsed && 'user' in parsed) {
+      if (Date.now() > Number(parsed.expiresAt)) {
+        localStorage.removeItem(STORAGE_KEYS.SESSION);
+        return null;
+      }
+      return stripUserSecretsForSession(parsed.user);
+    }
+    // Migrate legacy raw UserAccount session safely by stripping secrets
+    const sanitized = stripUserSecretsForSession(parsed as UserAccount);
+    saveSession(sanitized);
+    return sanitized;
   } catch {
     return null;
   }
@@ -160,7 +187,105 @@ export function saveSession(user: UserAccount | null): void {
     if (!user) {
       localStorage.removeItem(STORAGE_KEYS.SESSION);
     } else {
-      localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(user));
+      const envelope: StoredSessionEnvelope = {
+        user: stripUserSecretsForSession(user),
+        expiresAt: Date.now() + SESSION_TTL_MS,
+      };
+      localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(envelope));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadDemoModeFlag(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.DEMO_MODE) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveDemoModeFlag(enabled: boolean): void {
+  try {
+    if (enabled) {
+      localStorage.setItem(STORAGE_KEYS.DEMO_MODE, '1');
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.DEMO_MODE);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function createFreshDemoDatabase(): SkiSchoolDatabase {
+  return structuredClone(INITIAL_DATABASE);
+}
+
+export function loadDemoDatabase(): SkiSchoolDatabase {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DEMO_DB);
+    if (!raw) return createFreshDemoDatabase();
+    const parsed = JSON.parse(raw) as Partial<SkiSchoolDatabase>;
+    if (!Array.isArray(parsed.users) || !Array.isArray(parsed.children)) {
+      return createFreshDemoDatabase();
+    }
+    const projects =
+      Array.isArray(parsed.projects) && parsed.projects.length > 0
+        ? parsed.projects
+        : structuredClone(INITIAL_PROJECTS);
+    const assignments = Array.isArray(parsed.assignments)
+      ? parsed.assignments
+      : structuredClone(INITIAL_ASSIGNMENTS);
+    const defaultProjId = projects[0]?.id || 'PRJ-KG';
+
+    return {
+      projects,
+      assignments,
+      substitutions: Array.isArray(parsed.substitutions) ? parsed.substitutions : [],
+      users: parsed.users,
+      children: parsed.children.map((c) => migrateChild(c, defaultProjId)),
+      history: Array.isArray(parsed.history) ? parsed.history : [],
+      queue: [],
+      lastSyncedAt: parsed.lastSyncedAt ?? null,
+    };
+  } catch {
+    return createFreshDemoDatabase();
+  }
+}
+
+export function saveDemoDatabase(db: SkiSchoolDatabase): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.DEMO_DB, JSON.stringify(db));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function resetDemoDatabase(): SkiSchoolDatabase {
+  const fresh = createFreshDemoDatabase();
+  saveDemoDatabase(fresh);
+  return fresh;
+}
+
+export function loadDemoSession(): UserAccount | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DEMO_SESSION);
+    return raw ? stripUserSecretsForSession(JSON.parse(raw) as UserAccount) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDemoSession(user: UserAccount | null): void {
+  try {
+    if (!user) {
+      localStorage.removeItem(STORAGE_KEYS.DEMO_SESSION);
+    } else {
+      localStorage.setItem(
+        STORAGE_KEYS.DEMO_SESSION,
+        JSON.stringify(stripUserSecretsForSession(user)),
+      );
     }
   } catch {
     // Ignore storage errors
@@ -404,20 +529,26 @@ function mapSheetsTablesToRecords(data: {
 } {
   const users: UserAccount[] = (data.Uporabniki || [])
     .filter((u) => u.ID_Uporabnika || u.Ime_Priimek)
-    .map((u) => ({
-      id: u.ID_Uporabnika || '',
-      username: u.Uporabnisko_Ime || '',
-      password: '',
-      pin: u.PIN || '',
-      fullName: u.Ime_Priimek || '',
-      role: normalizeRole(u.Vloga),
-      phone: u.Telefon || '',
-      currentSlope: u.Trenutna_Proga || 'Otroški poligon',
-      groupName: u.Skupina || '',
-      groupLevel: u.Nivo_Skupine ? normalizeSkill(u.Nivo_Skupine) : undefined,
-      hourlyRateEur: u.Urna_Postavka ? Number(u.Urna_Postavka) || 25 : 25,
-      active: u.Aktiven ? parseBoolYesNo(u.Aktiven) : true,
-    }));
+    .map((u) => {
+      const rawPin = (u.PIN_Hash || u.PIN || '').trim();
+      const rawPass = (u.Geslo_Hash || '').trim();
+      return {
+        id: u.ID_Uporabnika || '',
+        username: u.Uporabnisko_Ime || '',
+        password: '',
+        pin: '',
+        passwordHash: isHashedCredential(rawPass) ? rawPass : undefined,
+        pinHash: isHashedCredential(rawPin) ? rawPin : undefined,
+        fullName: u.Ime_Priimek || '',
+        role: normalizeRole(u.Vloga),
+        phone: u.Telefon || '',
+        currentSlope: u.Trenutna_Proga || 'Otroški poligon',
+        groupName: u.Skupina || '',
+        groupLevel: u.Nivo_Skupine ? normalizeSkill(u.Nivo_Skupine) : undefined,
+        hourlyRateEur: u.Urna_Postavka ? Number(u.Urna_Postavka) || 25 : 25,
+        active: u.Aktiven ? parseBoolYesNo(u.Aktiven) : true,
+      };
+    });
 
   const stateById = new Map<string, Record<string, string>>();
   (data.Trenutno_Stanje || []).forEach((st) => {
@@ -502,6 +633,9 @@ function formatGasError(rawError?: string): string {
   }
   if (lower.includes('getsheetbyname') || lower.includes('getactivespreadsheet')) {
     return 'Apps Script ni povezan z Google Preglednico (skripta je bila ustvarjena samostojno namesto iz Preglednice). Rešitev: kopirajte posodobljeno kodo iz zavihka "Google Apps Script (Code.gs)" (vpišite SPREADSHEET_ID vaše preglednice ali pustite prazno, da jo ustvari sama), shranite in kliknite Uvedi → Upravljaj uvedbe → Uredi → Nova različica.';
+  }
+  if (lower.includes('neznana post akcija') && (lower.includes('upsert_user') || lower.includes('remove_user'))) {
+    return 'Vaš Google Apps Script uporablja starejšo verzijo Code.gs, ki še ne podpira shranjevanja uporabnikov (upsert_user). Kopirajte posodobljeno kodo iz zavihka "Google Apps Script (Code.gs)" v Apps Script, shranite in kliknite Uvedi → Upravljaj uvedbe → Uredi (svinčnik) → Različica: Nova različica → Uvedi.';
   }
   return rawError;
 }
@@ -769,10 +903,28 @@ export async function pushQueueToGoogleSheets(
     return { ok: false, error: proxyRes.error || 'Zapisovanje v Google Sheets ni uspelo.' };
   }
 
-  const json = proxyRes.data as { ok?: boolean; error?: string } | undefined;
-  return json?.ok
-    ? { ok: true }
-    : { ok: false, error: formatGasError(json?.error) };
+  const json = proxyRes.data as {
+    ok?: boolean;
+    error?: string;
+    results?: Array<{ ok?: boolean; error?: string; action?: string }>;
+  } | undefined;
+
+  if (!json?.ok) {
+    return { ok: false, error: formatGasError(json?.error) };
+  }
+
+  // Older Code.gs versions returned top-level ok: true even when individual batch events failed!
+  if (Array.isArray(json.results)) {
+    const failedEvent = json.results.find((r) => r && r.ok === false);
+    if (failedEvent) {
+      return {
+        ok: false,
+        error: formatGasError(failedEvent.error || 'Zapis dogodka v Google Sheets ni uspel.'),
+      };
+    }
+  }
+
+  return { ok: true };
 }
 
 export async function authenticateWithGoogleSheets(
@@ -812,11 +964,23 @@ export async function authenticateWithGoogleSheets(
   }
 
   const u = json.user;
+  const serverPinHash = (u.PIN_Hash || '').trim();
+  const offlinePinHash = isHashedCredential(serverPinHash)
+    ? serverPinHash
+    : credentials.pin?.trim()
+      ? await hashCredential(credentials.pin.trim())
+      : undefined;
+  const offlinePasswordHash = credentials.password?.trim()
+    ? await hashCredential(credentials.password.trim())
+    : undefined;
+
   const account: UserAccount = {
     id: u.ID_Uporabnika || `USR-${Date.now()}`,
     username: u.Uporabnisko_Ime || credentials.username?.trim().toLowerCase() || '',
     password: '',
-    pin: u.PIN || credentials.pin?.trim() || '',
+    pin: '',
+    passwordHash: offlinePasswordHash,
+    pinHash: offlinePinHash,
     fullName: u.Ime_Priimek || u.Uporabnisko_Ime || 'Uporabnik',
     role: normalizeRole(u.Vloga),
     phone: u.Telefon || '',

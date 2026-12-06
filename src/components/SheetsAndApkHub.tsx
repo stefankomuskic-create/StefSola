@@ -39,6 +39,7 @@ interface SyncStatusBanner {
 
 interface SheetsAndApkHubProps {
   config: SchoolConfig;
+  isDemoMode: boolean;
   users: UserAccount[];
   currentUserId: string;
   queue: OfflineQueueItem[];
@@ -54,10 +55,16 @@ interface SheetsAndApkHubProps {
   onOpenAddUser: (role: UserRole) => void;
   onToggleUserActive: (user: UserAccount) => void;
   onInitializeProduction: (payload: ProductionInitPayload) => void;
+  onPushAllUsersToSheets: () => void;
+  onEnterDemoMode: () => void;
+  onExitDemoMode: () => void;
+  onResetDemoData: () => void;
+  onResetUserCredentials: (userId: string, nextCreds: { password?: string; pin?: string }) => Promise<void>;
 }
 
 export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   config,
+  isDemoMode,
   users,
   currentUserId,
   queue,
@@ -73,6 +80,11 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   onOpenAddUser,
   onToggleUserActive,
   onInitializeProduction,
+  onPushAllUsersToSheets,
+  onEnterDemoMode,
+  onExitDemoMode,
+  onResetDemoData,
+  onResetUserCredentials,
 }) => {
   const t = DICTIONARY[lang];
   const [gasUrl, setGasUrl] = useState(config.gasWebAppUrl);
@@ -170,11 +182,20 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
           users={users}
           currentUserId={currentUserId}
           config={config}
+          isDemoMode={isDemoMode}
+          syncStatus={syncStatus}
+          isSyncing={isSyncing}
+          isEffectivelyOnline={isEffectivelyOnline}
           lang={lang}
           onToggleProductionMode={onToggleProductionMode}
           onOpenAddUser={onOpenAddUser}
           onToggleUserActive={onToggleUserActive}
           onInitializeProduction={onInitializeProduction}
+          onPushAllUsersToSheets={onPushAllUsersToSheets}
+          onEnterDemoMode={onEnterDemoMode}
+          onExitDemoMode={onExitDemoMode}
+          onResetDemoData={onResetDemoData}
+          onResetUserCredentials={onResetUserCredentials}
         />
       )}
 

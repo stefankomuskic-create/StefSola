@@ -34,6 +34,8 @@ export interface UserAccount {
   username: string;
   password: string;
   pin: string;
+  passwordHash?: string;
+  pinHash?: string;
   fullName: string;
   role: UserRole;
   phone: string;

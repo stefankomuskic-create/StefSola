@@ -1,22 +1,32 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Delete,
+  FlaskConical,
   Globe,
   KeyRound,
   Loader2,
   Lock,
   Mountain,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   User,
 } from 'lucide-react';
 import { DICTIONARY, translateSkillLevel } from '../data/i18n';
 import type { Language, SchoolConfig, UserAccount } from '../types/skiSchool';
+import {
+  clearFailedLoginAttempts,
+  getLoginLockoutRemainingSec,
+  recordFailedLoginAttempt,
+  verifyCredential,
+} from '../utils/credentialCrypto';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginScreenProps {
   users: UserAccount[];
   config: SchoolConfig;
+  isDemoMode: boolean;
   isOnline: boolean;
   isSyncing: boolean;
   lang: Language;
@@ -28,11 +38,14 @@ interface LoginScreenProps {
     username?: string;
     password?: string;
   }) => Promise<{ ok: boolean; user?: UserAccount; error?: string }>;
+  onEnterDemoMode: () => void;
+  onExitDemoMode: () => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   users,
   config,
+  isDemoMode,
   isOnline,
   isSyncing,
   lang,
@@ -40,6 +53,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLogin,
   onSyncUsers,
   onCloudAuthenticate,
+  onEnterDemoMode,
+  onExitDemoMode,
 }) => {
   const t = DICTIONARY[lang];
   const [mode, setMode] = useState<'pin' | 'password'>('pin');
@@ -49,46 +64,115 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [lockoutSec, setLockoutSec] = useState<number>(() => getLoginLockoutRemainingSec());
 
-  const hasCloud = Boolean(config.gasWebAppUrl.trim());
-  const isProduction = Boolean(config.productionMode || hasCloud);
+  const hasCloud = !isDemoMode && Boolean(config.gasWebAppUrl.trim());
+  const isProduction = !isDemoMode && Boolean(config.productionMode || hasCloud);
+
+  useEffect(() => {
+    if (lockoutSec <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSec(getLoginLockoutRemainingSec());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSec]);
+
+  const registerFailure = (serverError?: string) => {
+    if (isDemoMode) {
+      setError(serverError || t.invalidCredentials);
+      return;
+    }
+    const status = recordFailedLoginAttempt();
+    if (status.lockedSeconds > 0) {
+      setLockoutSec(status.lockedSeconds);
+      setError(
+        lang === 'sl'
+          ? `Preveč napačnih poskusov. Prijava je začasno zaklenjena (${status.lockedSeconds} s).`
+          : `Too many failed attempts. Login temporarily locked (${status.lockedSeconds}s).`,
+      );
+    } else {
+      setError(
+        `${serverError || t.invalidCredentials} (${
+          lang === 'sl'
+            ? `še ${status.attemptsLeft} poskusov`
+            : `${status.attemptsLeft} attempts left`
+        })`,
+      );
+    }
+  };
+
+  const findLocalUserByPin = async (candidatePin: string): Promise<UserAccount | null> => {
+    for (const u of users) {
+      if (!u.active) continue;
+      if (u.pinHash && (await verifyCredential(candidatePin, u.pinHash))) return u;
+      if (u.pin && (await verifyCredential(candidatePin, u.pin))) return u;
+    }
+    return null;
+  };
+
+  const findLocalUserByPassword = async (
+    cleanedUser: string,
+    cleanedPass: string,
+  ): Promise<UserAccount | null> => {
+    for (const u of users) {
+      if (!u.active) continue;
+      if (u.username.toLowerCase() !== cleanedUser) continue;
+      if (u.passwordHash && (await verifyCredential(cleanedPass, u.passwordHash))) return u;
+      if (u.password && (await verifyCredential(cleanedPass, u.password))) return u;
+    }
+    return null;
+  };
 
   const attemptPinLogin = async (nextPin: string) => {
-    const localMatch = users.find((u) => u.active && u.pin === nextPin);
-    if (localMatch) {
-      setError('');
-      onLogin(localMatch);
+    const cleanPin = nextPin.trim();
+    if (cleanPin.length < 4) return;
+    if (!isDemoMode && getLoginLockoutRemainingSec() > 0) {
+      setLockoutSec(getLoginLockoutRemainingSec());
       return;
     }
 
-    if (hasCloud && isOnline) {
-      setSubmitting(true);
-      try {
-        const res = await onCloudAuthenticate({ pin: nextPin });
+    setSubmitting(true);
+    try {
+      const localMatch = await findLocalUserByPin(cleanPin);
+      if (localMatch) {
+        clearFailedLoginAttempts();
+        setLockoutSec(0);
+        setError('');
+        onLogin(localMatch);
+        return;
+      }
+
+      if (hasCloud && isOnline) {
+        const res = await onCloudAuthenticate({ pin: cleanPin });
         if (res.ok && res.user) {
+          clearFailedLoginAttempts();
+          setLockoutSec(0);
           setError('');
           onLogin(res.user);
           return;
         }
-        setError(res.error || t.invalidCredentials);
-      } finally {
-        setSubmitting(false);
+        registerFailure(res.error);
         setTimeout(() => setPin(''), 350);
+        return;
       }
-      return;
-    }
 
-    setError(t.invalidCredentials);
-    setTimeout(() => setPin(''), 350);
+      registerFailure();
+      setTimeout(() => setPin(''), 350);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleDigit = (digit: string) => {
-    if (submitting) return;
+    if (submitting || (!isDemoMode && lockoutSec > 0)) return;
     setError('');
-    if (pin.length >= 4) return;
+    if (pin.length >= 6) return;
     const next = pin + digit;
     setPin(next);
-    if (next.length === 4) {
+    // In Demo mode (4-digit demo PINs) auto-submit at 4 digits; in production auto-submit at 6 digits
+    if (isDemoMode && next.length === 4) {
+      void attemptPinLogin(next);
+    } else if (next.length === 6) {
       void attemptPinLogin(next);
     }
   };
@@ -102,52 +186,51 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if (!isDemoMode && getLoginLockoutRemainingSec() > 0) {
+      setLockoutSec(getLoginLockoutRemainingSec());
+      return;
+    }
     setError('');
     const cleanedUser = username.trim().toLowerCase();
     const cleanedPass = password.trim();
 
-    // 1. If connected to Google Sheets and online, verify password directly on Apps Script
-    // (because GET sync never downloads plaintext passwords to the client)
-    if (hasCloud && isOnline) {
-      setSubmitting(true);
-      try {
+    setSubmitting(true);
+    try {
+      // 1. If connected to Google Sheets and online, verify password on Apps Script
+      if (hasCloud && isOnline) {
         const cloudRes = await onCloudAuthenticate({
           username: cleanedUser,
           password: cleanedPass,
         });
         if (cloudRes.ok && cloudRes.user) {
+          clearFailedLoginAttempts();
+          setLockoutSec(0);
           onLogin(cloudRes.user);
           return;
         }
-        // Fallback check against locally created users (not yet pushed to Sheets)
-        const localFallback = users.find(
-          (u) =>
-            u.active &&
-            u.username.toLowerCase() === cleanedUser &&
-            ((u.password && u.password === cleanedPass) || (u.pin && u.pin === cleanedPass)),
-        );
+        // Fallback check against locally hashed accounts (never accepts PIN as password)
+        const localFallback = await findLocalUserByPassword(cleanedUser, cleanedPass);
         if (localFallback) {
+          clearFailedLoginAttempts();
+          setLockoutSec(0);
           onLogin(localFallback);
           return;
         }
-        setError(cloudRes.error || t.invalidCredentials);
-      } finally {
-        setSubmitting(false);
+        registerFailure(cloudRes.error);
+        return;
       }
-      return;
-    }
 
-    // 2. Local / offline verification
-    const match = users.find(
-      (u) =>
-        u.active &&
-        u.username.toLowerCase() === cleanedUser &&
-        ((u.password && u.password === cleanedPass) || (u.pin && u.pin === cleanedPass)),
-    );
-    if (match) {
-      onLogin(match);
-    } else {
-      setError(t.invalidCredentials);
+      // 2. Local / offline verification (strictly checks passwordHash / password)
+      const match = await findLocalUserByPassword(cleanedUser, cleanedPass);
+      if (match) {
+        clearFailedLoginAttempts();
+        setLockoutSec(0);
+        onLogin(match);
+      } else {
+        registerFailure();
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -201,7 +284,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               : 'Instant child handovers between instructors, morning check-in and parent check-out, SOS medical cards, and automatic Google Sheets sync.'}
           </p>
 
-          {!isProduction ? (
+          {isDemoMode ? (
             <div className="mt-6 hidden lg:block border-t border-white/20 pt-5">
               <p className="text-xs font-semibold text-slate-300 mb-3">{t.quickDemoAccounts}</p>
               <div className="grid grid-cols-2 gap-3 text-sm">
@@ -234,8 +317,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
               <span>
                 {lang === 'sl'
-                  ? `Produkcijski način (${config.resortName}) — prijavite se s svojim osebnim PIN-om ali uporabniškim imenom in geslom.`
-                  : `Production Mode (${config.resortName}) — sign in with your personal PIN or username and password.`}
+                  ? `Varna prijava (${config.resortName}) — prijavite se s svojim osebnim PIN-om (4–6 števk) ali uporabniškim imenom in geslom.`
+                  : `Secure Sign-In (${config.resortName}) — sign in with your personal PIN (4–6 digits) or username and password.`}
               </span>
             </div>
           )}
@@ -275,6 +358,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             )}
           </div>
 
+          {/* Demo Mode Status Banner or Instant Demo Launcher */}
+          {isDemoMode ? (
+            <div className="mb-4 rounded-xl bg-violet-50 border border-violet-200 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <FlaskConical className="w-4 h-4 text-violet-700 shrink-0" />
+                <span className="text-xs font-bold text-violet-950 truncate">
+                  {lang === 'sl'
+                    ? 'Demo način aktiven (namišljeni podatki)'
+                    : 'Demo Mode active (mock data)'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onExitDemoMode}
+                className="px-2.5 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-extrabold shrink-0 transition"
+              >
+                {lang === 'sl' ? 'Zapusti Demo' : 'Exit Demo'}
+              </button>
+            </div>
+          ) : null}
+
           {/* Auth Mode Switcher */}
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-200/80 mb-4 sm:mb-6">
             <button
@@ -309,6 +413,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </button>
           </div>
 
+          {!isDemoMode && lockoutSec > 0 && (
+            <div className="mb-4 rounded-xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs sm:text-sm font-bold text-amber-950 flex items-center gap-2.5">
+              <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0" />
+              <span>
+                {lang === 'sl'
+                  ? `Zaradi preveč napačnih poskusov je prijava zaklenjena še ${lockoutSec} s.`
+                  : `Login temporarily locked for ${lockoutSec}s due to failed attempts.`}
+              </span>
+            </div>
+          )}
+
           {error && (
             <div className="mb-5 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm font-semibold text-red-800">
               {error}
@@ -317,17 +432,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           {mode === 'pin' ? (
             <div>
-              {/* 4-digit PIN slots */}
-              <div className="grid grid-cols-4 gap-3 mb-5">
-                {[0, 1, 2, 3].map((idx) => {
+              {/* 4 to 6-digit PIN slots */}
+              <div className="grid grid-cols-6 gap-2 mb-4">
+                {[0, 1, 2, 3, 4, 5].map((idx) => {
                   const filled = idx < pin.length;
+                  const optional = idx >= 4;
                   return (
                     <div
                       key={idx}
-                      className={`h-14 rounded-2xl border-2 flex items-center justify-center font-mono text-2xl font-bold transition ${
+                      className={`h-12 sm:h-14 rounded-2xl border-2 flex items-center justify-center font-mono text-2xl font-bold transition ${
                         filled
                           ? 'border-[#0B1B2B] bg-white text-[#0B1B2B]'
-                          : 'border-slate-300 bg-white/70 text-slate-300'
+                          : optional
+                            ? 'border-dashed border-slate-300 bg-white/40 text-slate-300'
+                            : 'border-slate-300 bg-white/70 text-slate-300'
                       }`}
                     >
                       {filled ? '•' : ''}
@@ -336,15 +454,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 })}
               </div>
 
-              {/* Glove-friendly large keypad (56px height per key) */}
-              <div className="grid grid-cols-3 gap-3">
+              {/* Glove-friendly large keypad */}
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
                 {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
                   <button
                     key={digit}
                     type="button"
-                    disabled={submitting}
+                    disabled={submitting || (!isDemoMode && lockoutSec > 0)}
                     onClick={() => handleDigit(digit)}
-                    className="h-14 sm:h-16 rounded-2xl bg-white border border-slate-300 text-2xl font-bold font-mono tabular-nums text-[#0B1B2B] hover:bg-slate-50 active:scale-[0.97] active:bg-slate-100 transition shadow-xs disabled:opacity-50"
+                    className="h-14 sm:h-15 rounded-2xl bg-white border border-slate-300 text-2xl font-bold font-mono tabular-nums text-[#0B1B2B] hover:bg-slate-50 active:scale-[0.97] active:bg-slate-100 transition shadow-xs disabled:opacity-50"
                   >
                     {digit}
                   </button>
@@ -356,15 +474,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     setPin('');
                     setError('');
                   }}
-                  className="h-14 sm:h-16 rounded-2xl bg-slate-200/80 text-sm font-bold text-slate-700 hover:bg-slate-200 active:scale-[0.97] transition"
+                  className="h-14 sm:h-15 rounded-2xl bg-slate-200/80 text-sm font-bold text-slate-700 hover:bg-slate-200 active:scale-[0.97] transition"
                 >
                   {t.clear}
                 </button>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || (!isDemoMode && lockoutSec > 0)}
                   onClick={() => handleDigit('0')}
-                  className="h-14 sm:h-16 rounded-2xl bg-white border border-slate-300 text-2xl font-bold font-mono tabular-nums text-[#0B1B2B] hover:bg-slate-50 active:scale-[0.97] active:bg-slate-100 transition shadow-xs disabled:opacity-50"
+                  className="h-14 sm:h-15 rounded-2xl bg-white border border-slate-300 text-2xl font-bold font-mono tabular-nums text-[#0B1B2B] hover:bg-slate-50 active:scale-[0.97] active:bg-slate-100 transition shadow-xs disabled:opacity-50"
                 >
                   0
                 </button>
@@ -373,17 +491,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   disabled={submitting}
                   onClick={handleBackspace}
                   aria-label="Backspace"
-                  className="h-14 sm:h-16 rounded-2xl bg-slate-200/80 text-[#0B1B2B] hover:bg-slate-200 active:scale-[0.97] transition flex items-center justify-center"
+                  className="h-14 sm:h-15 rounded-2xl bg-slate-200/80 text-[#0B1B2B] hover:bg-slate-200 active:scale-[0.97] transition flex items-center justify-center"
                 >
                   <Delete className="w-6 h-6" />
                 </button>
               </div>
 
+              {/* Explicit PIN Confirm button (supports both 4-digit and 6-digit PINs) */}
+              <button
+                type="button"
+                disabled={submitting || pin.length < 4 || (!isDemoMode && lockoutSec > 0)}
+                onClick={() => void attemptPinLogin(pin)}
+                className="mt-3 w-full min-h-[50px] rounded-xl bg-[#0B1B2B] hover:bg-slate-800 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 transition disabled:opacity-40"
+              >
+                {submitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                <span>
+                  {lang === 'sl'
+                    ? 'Potrdi PIN (4–6 števk)'
+                    : 'Sign In with PIN (4–6 digits)'}
+                </span>
+              </button>
+
               {submitting && (
-                <div className="mt-4 flex items-center justify-center gap-2 text-xs font-bold text-slate-600">
+                <div className="mt-3 flex items-center justify-center gap-2 text-xs font-bold text-slate-600">
                   <Loader2 className="w-4 h-4 animate-spin text-[#EA580C]" />
                   <span>
-                    {lang === 'sl' ? 'Preverjam PIN v Google Sheets...' : 'Verifying PIN with Google Sheets...'}
+                    {lang === 'sl' ? 'Varno preverjam prijavo...' : 'Securely verifying login...'}
                   </span>
                 </div>
               )}
@@ -400,8 +537,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={isProduction ? 'admin' : 'marko'}
                   autoComplete="username"
+                  disabled={submitting || (!isDemoMode && lockoutSec > 0)}
                   required
-                  className="w-full min-h-[52px] px-4 rounded-xl border border-slate-300 bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C]"
+                  className="w-full min-h-[52px] px-4 rounded-xl border border-slate-300 bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C] disabled:opacity-50"
                 />
               </div>
               <div>
@@ -413,17 +551,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••"
+                    placeholder="••••••••"
                     autoComplete="current-password"
+                    disabled={submitting || (!isDemoMode && lockoutSec > 0)}
                     required
-                    className="w-full min-h-[52px] px-4 rounded-xl border border-slate-300 bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C]"
+                    className="w-full min-h-[52px] px-4 rounded-xl border border-slate-300 bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C] disabled:opacity-50"
                   />
                   <Lock className="w-4 h-4 text-slate-400 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
               </div>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || (!isDemoMode && lockoutSec > 0)}
                 className="w-full min-h-[54px] rounded-xl bg-[#0B1B2B] text-white text-base font-bold hover:bg-slate-800 active:scale-[0.98] transition inline-flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -432,8 +571,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </form>
           )}
 
-          {/* Mobile quick demo accounts — hidden in Production Mode */}
-          {!isProduction && (
+          {/* Mobile quick demo accounts — strictly Demo Mode only */}
+          {isDemoMode && (
             <div className="mt-7 pt-5 border-t border-slate-200 lg:hidden">
               <p className="text-xs font-semibold text-slate-500 mb-3">{t.quickDemoAccounts}</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -464,6 +603,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           )}
 
           <div className="mt-6 flex flex-col gap-3">
+            {!isDemoMode ? (
+              <button
+                type="button"
+                onClick={onEnterDemoMode}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 transition shadow-xs"
+              >
+                <FlaskConical className="w-4 h-4 shrink-0" />
+                <span>
+                  {lang === 'sl'
+                    ? 'Preizkusi Demo način (namišljeni podatki)'
+                    : 'Try Demo Mode (Mock Data)'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onExitDemoMode}
+                className="w-full min-h-[46px] px-4 rounded-xl border border-violet-300 bg-white hover:bg-violet-50 text-violet-900 text-sm font-extrabold inline-flex items-center justify-center gap-2 transition"
+              >
+                <span>
+                  {lang === 'sl'
+                    ? 'Zapusti Demo način (nazaj na prave podatke)'
+                    : 'Exit Demo Mode (Back to Real Data)'}
+                </span>
+              </button>
+            )}
+
             <PWAInstallButton lang={lang} />
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <ShieldCheck className="w-4 h-4 text-slate-400 shrink-0" />

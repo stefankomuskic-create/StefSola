@@ -199,16 +199,20 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={handlePrimaryClick}
+        title={lang === 'sl' ? 'Namesti na telefon' : 'Install on Phone'}
+        aria-label={lang === 'sl' ? 'Namesti na telefon' : 'Install on Phone'}
         className={`inline-flex items-center justify-center gap-1.5 rounded-xl font-bold active:scale-[0.98] transition whitespace-nowrap shrink-0 ${
           variant === 'subtle'
-            ? 'min-h-[38px] px-2.5 bg-orange-50 border border-orange-200 text-[#EA580C] hover:bg-orange-100 text-xs'
+            ? 'min-h-[36px] px-2 bg-orange-50 border border-orange-200 text-[#EA580C] hover:bg-orange-100 text-xs'
             : compact
               ? 'min-h-[42px] px-3 bg-[#EA580C] text-white hover:bg-[#C2410C] text-xs'
               : 'min-h-[46px] px-4 bg-[#EA580C] text-white hover:bg-[#C2410C] text-sm w-full'
         }`}
       >
         <Smartphone className="w-4 h-4 shrink-0" />
-        <span>{lang === 'sl' ? 'Na telefon' : 'Install Phone'}</span>
+        <span className={variant === 'subtle' ? 'hidden 2xl:inline' : ''}>
+          {lang === 'sl' ? 'Na telefon' : 'Install Phone'}
+        </span>
       </button>
 
       {modalContent}

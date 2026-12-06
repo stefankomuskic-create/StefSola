@@ -70,6 +70,13 @@ function getOrCreateSheet_(ss, name, headers) {
       .setBackground('#0B1B2B')
       .setFontColor('#FFFFFF');
     sheet.setFrozenRows(1);
+  } else if (sheet.getLastRow() === 0 || sheet.getLastColumn() < headers.length) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.getRange(1, 1, 1, headers.length)
+      .setFontWeight('bold')
+      .setBackground('#0B1B2B')
+      .setFontColor('#FFFFFF');
+    sheet.setFrozenRows(1);
   }
   return sheet;
 }
@@ -143,16 +150,18 @@ function doGet(e) {
       const trenutnoStanje = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.TRENUTNO_STANJE));
       const zgodovina = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.ZGODOVINA));
 
-      // Odstranimo geslo pri splošnem branju za varnost (PIN preverimo na strežniku ali lokalno)
+      // Nikoli ne pošiljamo gesel ali PIN kod pri splošnem branju
       const uporabniki = uporabnikiRaw.map(function (u) {
         return {
           ID_Uporabnika: u.ID_Uporabnika,
           Uporabnisko_Ime: u.Uporabnisko_Ime,
-          PIN: u.PIN,
           Ime_Priimek: u.Ime_Priimek,
           Vloga: u.Vloga,
           Telefon: u.Telefon,
           Trenutna_Proga: u.Trenutna_Proga,
+          Skupina: u.Skupina || '',
+          Nivo_Skupine: u.Nivo_Skupine || '',
+          Urna_Postavka: u.Urna_Postavka || '25',
           Aktiven: u.Aktiven,
         };
       });
@@ -198,6 +207,16 @@ function doPost(e) {
       for (let i = 0; i < events.length; i++) {
         results.push(processEvent_(ss, events[i]));
       }
+      const failed = results.filter(function (r) { return r && r.ok === false; });
+      if (failed.length > 0) {
+        return jsonResponse_({
+          ok: false,
+          error: failed.map(function (f) { return f.error || 'Napaka dogodka'; }).join(' | '),
+          processed: results.length,
+          results: results,
+          serverTime: nowIso_(),
+        });
+      }
       return jsonResponse_({
         ok: true,
         processed: results.length,
@@ -215,21 +234,111 @@ function doPost(e) {
   }
 }
 
+const HASH_PREFIX_ = 's256v1$';
+const HASH_ITERATIONS_ = 1000;
+
+function sha256HexGas_(str) {
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(str), Utilities.Charset.UTF_8);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const v = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    hex += (v < 16 ? '0' : '') + v.toString(16);
+  }
+  return hex;
+}
+
+function timingSafeEqualGas_(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function isHashedGas_(val) {
+  return typeof val === 'string' && val.indexOf(HASH_PREFIX_) === 0;
+}
+
+function hashCredentialGas_(secret, saltHex, iterations) {
+  const clean = String(secret || '').trim();
+  if (!clean) return '';
+  if (isHashedGas_(clean)) return clean;
+  const iters = Math.min(Math.max(Number(iterations) || HASH_ITERATIONS_, 1), 20000);
+  const salt = saltHex || sha256HexGas_(Utilities.getUuid() + ':' + Date.now() + ':' + Math.random()).slice(0, 32);
+  let current = sha256HexGas_(salt + ':' + clean);
+  for (let i = 1; i < iters; i++) {
+    current = sha256HexGas_(current + ':' + salt);
+  }
+  return HASH_PREFIX_ + iters + '$' + salt + '$' + current;
+}
+
+function verifyCredentialGas_(candidate, stored) {
+  const cleanCandidate = String(candidate || '').trim();
+  const cleanStored = String(stored || '').trim();
+  if (!cleanCandidate || !cleanStored) return false;
+  if (isHashedGas_(cleanStored)) {
+    const parts = cleanStored.split('$');
+    if (parts.length !== 4) return false;
+    const iters = Math.min(Math.max(Number(parts[1]) || HASH_ITERATIONS_, 1), 20000);
+    const salt = parts[2];
+    const expected = parts[3];
+    const computed = hashCredentialGas_(cleanCandidate, salt, iters).split('$')[3] || '';
+    return timingSafeEqualGas_(computed, expected);
+  }
+  return timingSafeEqualGas_(cleanCandidate, cleanStored);
+}
+
 function handleLogin_(ss, body) {
-  const users = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.UPORABNIKI));
   const pin = String(body.pin || '').trim();
   const username = String(body.username || '').trim().toLowerCase();
   const password = String(body.password || '').trim();
 
-  const match = users.find(function (u) {
-    if (String(u.Aktiven).toUpperCase() === 'NE') return false;
-    if (pin) return String(u.PIN).trim() === pin;
-    return String(u.Uporabnisko_Ime).trim().toLowerCase() === username &&
-      String(u.Geslo).trim() === password;
-  });
+  // Zaščita pred ugibanjem (največ 5 napačnih poskusov v 5 minutah)
+  const cache = CacheService.getScriptCache();
+  const rateKey = 'login_fail_' + (username ? sha256HexGas_(username).slice(0, 16) : 'pin_pad');
+  const failCount = Number(cache.get(rateKey) || '0');
+  if (failCount >= 5) {
+    return { ok: false, error: 'Preveč napačnih poskusov prijave. Počakajte 5 minut in poskusite znova.' };
+  }
+
+  const usersSheet = ss.getSheetByName(SHEET_NAMES.UPORABNIKI);
+  const users = readSheetObjects_(usersSheet);
+  let matchIndex = -1;
+  let match = null;
+
+  for (let i = 0; i < users.length; i++) {
+    const u = users[i];
+    if (String(u.Aktiven).toUpperCase() === 'NE') continue;
+    if (pin) {
+      if (verifyCredentialGas_(pin, u.PIN)) { match = u; matchIndex = i; break; }
+    } else if (username && password) {
+      if (String(u.Uporabnisko_Ime).trim().toLowerCase() === username && verifyCredentialGas_(password, u.Geslo)) {
+        match = u; matchIndex = i; break;
+      }
+    }
+  }
 
   if (!match) {
+    cache.put(rateKey, String(failCount + 1), 300);
     return { ok: false, error: 'Napačni prijavni podatki ali PIN koda.' };
+  }
+
+  cache.remove(rateKey);
+
+  // Samodejna nadgradnja starih nešifriranih gesel/PIN-ov v varno zgoščeno obliko
+  let pinHashForDevice = String(match.PIN || '').trim();
+  if (matchIndex >= 0) {
+    const sheetRow = matchIndex + 2;
+    if (match.Geslo && !isHashedGas_(match.Geslo)) {
+      usersSheet.getRange(sheetRow, 3).setValue(hashCredentialGas_(match.Geslo));
+    }
+    if (match.PIN && !isHashedGas_(match.PIN)) {
+      pinHashForDevice = hashCredentialGas_(match.PIN);
+      usersSheet.getRange(sheetRow, 4).setValue(pinHashForDevice);
+    }
   }
 
   return {
@@ -237,10 +346,14 @@ function handleLogin_(ss, body) {
     user: {
       ID_Uporabnika: match.ID_Uporabnika,
       Uporabnisko_Ime: match.Uporabnisko_Ime,
+      PIN_Hash: isHashedGas_(pinHashForDevice) ? pinHashForDevice : '',
       Ime_Priimek: match.Ime_Priimek,
       Vloga: match.Vloga,
       Telefon: match.Telefon,
       Trenutna_Proga: match.Trenutna_Proga,
+      Skupina: match.Skupina || '',
+      Nivo_Skupine: match.Nivo_Skupine || '',
+      Urna_Postavka: match.Urna_Postavka || '25',
       Aktiven: match.Aktiven,
     },
   };
@@ -400,21 +513,35 @@ function processEvent_(ss, payload) {
   if (action === 'upsert_user') {
     const user = payload.user || {};
     const uid = String(user.id || ('USR-' + Date.now()));
+    const uname = String(user.username || '').trim().toLowerCase();
     const rows = usersSheet.getDataRange().getValues();
     let foundRow = -1;
     let existingPassword = '';
+    let existingPin = '';
     for (let r = 1; r < rows.length; r++) {
-      if (String(rows[r][0]) === uid) {
+      const rowId = String(rows[r][0] || '').trim();
+      const rowUser = String(rows[r][1] || '').trim().toLowerCase();
+      if (rowId === uid || (uname && rowUser === uname)) {
         foundRow = r + 1;
-        existingPassword = String(rows[r][2] || '');
+        existingPassword = String(rows[r][2] || '').trim();
+        existingPin = String(rows[r][3] || '').trim();
         break;
       }
     }
+    const rawPassInput = String(user.passwordHash || user.password || '').trim();
+    const rawPinInput = String(user.pinHash || user.pin || '').trim();
+    const finalPassword = rawPassInput
+      ? hashCredentialGas_(rawPassInput)
+      : (existingPassword ? hashCredentialGas_(existingPassword) : '');
+    const finalPin = rawPinInput
+      ? hashCredentialGas_(rawPinInput)
+      : (existingPin ? hashCredentialGas_(existingPin) : '');
+
     const rowData = [
       uid,
-      String(user.username || '').trim().toLowerCase(),
-      String(user.password || existingPassword || '').trim(),
-      String(user.pin || '').trim(),
+      uname,
+      finalPassword,
+      finalPin,
       String(user.fullName || '').trim(),
       String(user.role || 'UCITELJ').toUpperCase() === 'MANAGER' ? 'MANAGER' : 'UCITELJ',
       String(user.phone || '').trim(),

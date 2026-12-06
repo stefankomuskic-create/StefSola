@@ -1,18 +1,37 @@
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  CloudUpload,
   Eye,
   EyeOff,
+  FlaskConical,
+  KeyRound,
+  Lock,
+  RefreshCw,
   Rocket,
+  RotateCcw,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   UserMinus,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { translateSkillLevel } from '../data/i18n';
 import type { Language, SchoolConfig, UserAccount, UserRole } from '../types/skiSchool';
+import {
+  evaluatePasswordStrength,
+  generateSafePin,
+  generateStrongPassword,
+  isHashedCredential,
+  validateSafePin,
+  validateStrongPassword,
+  verifyCredential,
+} from '../utils/credentialCrypto';
+import { formatTimestampDDMM } from '../utils/dateFormat';
 
 export interface ProductionInitPayload {
   adminFullName: string;
@@ -24,29 +43,53 @@ export interface ProductionInitPayload {
   projectLocation: string;
 }
 
+interface SyncStatusBanner {
+  tone: 'ok' | 'warning' | 'error';
+  message: string;
+  at: string;
+}
+
 interface ProductionUsersTabProps {
   users: UserAccount[];
   currentUserId: string;
   config: SchoolConfig;
+  isDemoMode: boolean;
+  syncStatus: SyncStatusBanner | null;
+  isSyncing: boolean;
+  isEffectivelyOnline: boolean;
   lang: Language;
   onToggleProductionMode: (enabled: boolean) => void;
   onOpenAddUser: (role: UserRole) => void;
   onToggleUserActive: (user: UserAccount) => void;
   onInitializeProduction: (payload: ProductionInitPayload) => void;
+  onPushAllUsersToSheets: () => void;
+  onEnterDemoMode: () => void;
+  onExitDemoMode: () => void;
+  onResetDemoData: () => void;
+  onResetUserCredentials: (userId: string, nextCreds: { password?: string; pin?: string }) => Promise<void>;
 }
 
 export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
   users,
   currentUserId,
   config,
+  isDemoMode,
+  syncStatus,
+  isSyncing,
+  isEffectivelyOnline,
   lang,
   onToggleProductionMode,
   onOpenAddUser,
   onToggleUserActive,
   onInitializeProduction,
+  onPushAllUsersToSheets,
+  onEnterDemoMode,
+  onExitDemoMode,
+  onResetDemoData,
+  onResetUserCredentials,
 }) => {
-  const [revealPins, setRevealPins] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
+  const [showWizardPass, setShowWizardPass] = useState(false);
   const [adminFullName, setAdminFullName] = useState('');
   const [adminUsername, setAdminUsername] = useState('admin');
   const [adminPassword, setAdminPassword] = useState('');
@@ -58,8 +101,18 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
   const [projectLocation, setProjectLocation] = useState(config.resortName || 'Kranjska Gora');
   const [wizardError, setWizardError] = useState('');
 
+  // Secure Credential Reset Modal State
+  const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetPin, setResetPin] = useState('');
+  const [showResetPass, setShowResetPass] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetSaving, setResetSaving] = useState(false);
+
   const activeManagersCount = users.filter((u) => u.active && u.role === 'MANAGER').length;
   const isProdMode = Boolean(config.productionMode);
+  const wizardPassStrength = evaluatePasswordStrength(adminPassword);
+  const resetPassStrength = evaluatePasswordStrength(resetPassword);
 
   const handleWizardSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,20 +125,14 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
       );
       return;
     }
-    if (adminPassword.trim().length < 4) {
-      setWizardError(
-        lang === 'sl'
-          ? 'Geslo naj ima vsaj 4 znake.'
-          : 'Password must be at least 4 characters.',
-      );
+    const passErr = validateStrongPassword(adminPassword, lang);
+    if (passErr) {
+      setWizardError(passErr);
       return;
     }
-    if (!/^\d{4}$/.test(adminPin.trim())) {
-      setWizardError(
-        lang === 'sl'
-          ? 'PIN koda mora vsebovati točno 4 števke.'
-          : 'PIN must be exactly 4 digits.',
-      );
+    const pinErr = validateSafePin(adminPin, lang);
+    if (pinErr) {
+      setWizardError(pinErr);
       return;
     }
 
@@ -99,10 +146,99 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
       projectLocation: projectLocation.trim() || 'Kranjska Gora',
     });
     setShowWizard(false);
+    setAdminPassword('');
+    setAdminPin('');
+  };
+
+  const handleResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setResetError('');
+    const nextPass = resetPassword.trim();
+    const nextPin = resetPin.trim();
+
+    if (!nextPass && !nextPin) {
+      setResetError(
+        lang === 'sl'
+          ? 'Vnesite vsaj novo geslo ali novo PIN kodo.'
+          : 'Enter at least a new password or new PIN.',
+      );
+      return;
+    }
+    if (nextPass) {
+      const passErr = validateStrongPassword(nextPass, lang);
+      if (passErr) {
+        setResetError(passErr);
+        return;
+      }
+    }
+    if (nextPin) {
+      const pinErr = validateSafePin(nextPin, lang);
+      if (pinErr) {
+        setResetError(pinErr);
+        return;
+      }
+      for (const u of users) {
+        if (!u.active || u.id === resetTarget.id) continue;
+        const dupHash = u.pinHash ? await verifyCredential(nextPin, u.pinHash) : false;
+        const dupLegacy = u.pin ? await verifyCredential(nextPin, u.pin) : false;
+        if (dupHash || dupLegacy) {
+          setResetError(
+            lang === 'sl'
+              ? 'Ta PIN koda je že v uporabi pri drugem aktivnem uporabniku.'
+              : 'This PIN is already in use by another active user.',
+          );
+          return;
+        }
+      }
+    }
+
+    setResetSaving(true);
+    try {
+      await onResetUserCredentials(resetTarget.id, {
+        password: nextPass || undefined,
+        pin: nextPin || undefined,
+      });
+      setResetTarget(null);
+      setResetPassword('');
+      setResetPin('');
+      setShowResetPass(false);
+    } finally {
+      setResetSaving(false);
+    }
   };
 
   return (
     <div className="space-y-6">
+      {/* Live Google Sheets Sync Feedback Banner */}
+      {syncStatus && (
+        <div
+          className={`rounded-2xl border p-4 text-xs sm:text-sm leading-relaxed ${
+            syncStatus.tone === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+              : syncStatus.tone === 'warning'
+                ? 'bg-amber-50 border-amber-200 text-amber-950'
+                : 'bg-red-50 border-red-200 text-red-950'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {syncStatus.tone === 'ok' ? (
+              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-600" />
+            ) : syncStatus.tone === 'warning' ? (
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-amber-600" />
+            ) : (
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-600" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="font-bold">{syncStatus.message}</div>
+              <div className="font-mono text-[11px] opacity-75 mt-1">
+                {formatTimestampDDMM(syncStatus.at)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Production Mode & Clean Start Card */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <section className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
@@ -123,26 +259,60 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onToggleProductionMode(!isProdMode)}
-              className={`min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 border transition shrink-0 ${
-                isProdMode
-                  ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
-                  : 'bg-slate-100 border-slate-300 text-slate-800 hover:bg-slate-200'
-              }`}
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>
-                {isProdMode
-                  ? lang === 'sl'
-                    ? 'Produkcija AKTIVNA'
-                    : 'Production ACTIVE'
-                  : lang === 'sl'
-                    ? 'Vklopi produkcijski način'
-                    : 'Enable Production Mode'}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onToggleProductionMode(!isProdMode)}
+                className={`min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 border transition shrink-0 ${
+                  isProdMode
+                    ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-100 border-slate-300 text-slate-800 hover:bg-slate-200'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  {isProdMode
+                    ? lang === 'sl'
+                      ? 'Produkcija AKTIVNA'
+                      : 'Production ACTIVE'
+                    : lang === 'sl'
+                      ? 'Vklopi produkcijski način'
+                      : 'Enable Production Mode'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={isDemoMode ? onExitDemoMode : onEnterDemoMode}
+                className={`min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 border transition shrink-0 ${
+                  isDemoMode
+                    ? 'bg-violet-600 border-violet-600 text-white hover:bg-violet-700'
+                    : 'bg-violet-50 border-violet-200 text-violet-800 hover:bg-violet-100'
+                }`}
+              >
+                <FlaskConical className="w-4 h-4" />
+                <span>
+                  {isDemoMode
+                    ? lang === 'sl'
+                      ? 'Zapusti Demo način'
+                      : 'Exit Demo Mode'
+                    : lang === 'sl'
+                      ? 'Vklopi Demo način'
+                      : 'Start Demo Mode'}
+                </span>
+              </button>
+
+              {isDemoMode && (
+                <button
+                  type="button"
+                  onClick={onResetDemoData}
+                  className="min-h-[44px] px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition shrink-0"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>{lang === 'sl' ? 'Ponastavi demo' : 'Reset Demo'}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs sm:text-sm text-slate-700">
@@ -236,35 +406,79 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    4-mestni PIN
-                  </label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-xs font-bold text-slate-700">
+                      {lang === 'sl' ? 'PIN (4–6 števk)' : 'PIN (4–6 digits)'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setAdminPin(generateSafePin(6))}
+                      className="text-[11px] font-bold text-[#EA580C] hover:underline"
+                    >
+                      {lang === 'sl' ? 'Generiraj' : 'Gen'}
+                    </button>
+                  </div>
                   <input
                     type="text"
                     inputMode="numeric"
-                    maxLength={4}
+                    maxLength={6}
                     required
                     value={adminPin}
-                    onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="2580"
+                    onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="739482"
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold text-[#0B1B2B]"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {lang === 'sl' ? 'Geslo' : 'Password'}
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={adminPassword}
-                    onChange={(e) => setAdminPassword(e.target.value)}
-                    placeholder="••••••"
-                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 text-sm text-[#0B1B2B]"
-                  />
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-xs font-bold text-slate-700">
+                      {lang === 'sl' ? 'Močno geslo (8+)' : 'Strong password (8+)'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminPassword(generateStrongPassword(12));
+                        setShowWizardPass(true);
+                      }}
+                      className="text-[11px] font-bold text-[#EA580C] hover:underline"
+                    >
+                      {lang === 'sl' ? 'Generiraj' : 'Gen'}
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showWizardPass ? 'text' : 'password'}
+                      required
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full min-h-[42px] pl-3 pr-9 rounded-xl border border-slate-300 text-sm text-[#0B1B2B]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowWizardPass((v) => !v)}
+                      aria-label="Toggle password"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-500"
+                    >
+                      {showWizardPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {adminPassword.length > 0 && (
+                    <div className="mt-1 h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${
+                          wizardPassStrength === 'strong'
+                            ? 'w-full bg-emerald-600'
+                            : wizardPassStrength === 'medium'
+                              ? 'w-2/3 bg-amber-500'
+                              : 'w-1/3 bg-red-500'
+                        }`}
+                      />
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -330,6 +544,26 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
         </section>
       </div>
 
+      {/* Security Safeguards Strip */}
+      <div className="rounded-2xl bg-emerald-50/80 border border-emerald-200 px-4 py-3.5 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-emerald-950">
+        <span className="inline-flex items-center gap-1.5 font-extrabold">
+          <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
+          <span>
+            {lang === 'sl'
+              ? 'Gesla in PIN kode se shranjujejo izključno šifrirano (SHA-256 s soljo)'
+              : 'Passwords & PINs stored exclusively hashed (salted SHA-256)'}
+          </span>
+        </span>
+        <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
+          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+          <span>
+            {lang === 'sl'
+              ? 'Zaklep po 5 napačnih poskusih · 12-urna veljavnost seje'
+              : '5-attempt brute-force lockout · 12-hour shift session expiry'}
+          </span>
+        </span>
+      </div>
+
       {/* User Directory (Admins + Instructors) */}
       <section className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -344,20 +578,29 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {lang === 'sl'
-                ? 'Upravljajte administratorje (Vodje) in učitelje. Spremembe se sinhronizirajo v Google Sheets zavihek "Uporabniki".'
-                : 'Manage administrators (Managers) and instructors. Changes sync to the "Uporabniki" tab in Google Sheets.'}
+                ? 'Upravljajte administratorje (Vodje) in učitelje. Gesla in PIN kode se nikoli ne prikazujejo v berljivi obliki.'
+                : 'Manage administrators (Managers) and instructors. Passwords and PINs are never displayed in plaintext.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setRevealPins((prev) => !prev)}
-              className="min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
-            >
-              {revealPins ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              <span>{revealPins ? (lang === 'sl' ? 'Skrij PIN' : 'Hide PINs') : (lang === 'sl' ? 'Prikaži PIN' : 'Show PINs')}</span>
-            </button>
+            {config.gasWebAppUrl.trim() && (
+              <button
+                type="button"
+                disabled={isSyncing || !isEffectivelyOnline}
+                onClick={onPushAllUsersToSheets}
+                className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-50"
+              >
+                {isSyncing ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CloudUpload className="w-4 h-4" />
+                )}
+                <span>
+                  {lang === 'sl' ? 'Zapiši v Google Sheets' : 'Push to Google Sheets'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenAddUser('MANAGER')}
@@ -384,10 +627,10 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
                 <th className="py-3 px-4">{lang === 'sl' ? 'Ime in priimek' : 'Full name'}</th>
                 <th className="py-3 px-4">{lang === 'sl' ? 'Vloga' : 'Role'}</th>
                 <th className="py-3 px-4">{lang === 'sl' ? 'Uporabniško ime' : 'Username'}</th>
-                <th className="py-3 px-4">PIN</th>
+                <th className="py-3 px-4">{lang === 'sl' ? 'Zaščita prijave' : 'Credential Security'}</th>
                 <th className="py-3 px-4">{lang === 'sl' ? 'Telefon' : 'Phone'}</th>
                 <th className="py-3 px-4">{lang === 'sl' ? 'Skupina / urna' : 'Group / rate'}</th>
-                <th className="py-3 px-4 text-right">{lang === 'sl' ? 'Status' : 'Status'}</th>
+                <th className="py-3 px-4 text-right">{lang === 'sl' ? 'Dejanja' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -395,6 +638,8 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
                 const isSelf = u.id === currentUserId;
                 const isLastManager = u.active && u.role === 'MANAGER' && activeManagersCount <= 1;
                 const canToggle = !isSelf && !isLastManager;
+                const hasHashedCreds =
+                  isHashedCredential(u.passwordHash) || isHashedCredential(u.pinHash);
                 return (
                   <tr key={u.id} className={u.active ? 'bg-white' : 'bg-slate-50/80 opacity-65'}>
                     <td className="py-3 px-4 font-bold text-[#0B1B2B] whitespace-nowrap">
@@ -425,8 +670,23 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
                     <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                       {u.username || '—'}
                     </td>
-                    <td className="py-3 px-4 font-mono text-xs font-bold text-[#0B1B2B] whitespace-nowrap">
-                      {revealPins ? u.pin || '—' : u.pin ? '••••' : '—'}
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {hasHashedCreds ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>{lang === 'sl' ? 'Šifrirano' : 'Hashed'}</span>
+                        </span>
+                      ) : isDemoMode ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-violet-700">
+                          <FlaskConical className="w-3.5 h-3.5" />
+                          <span>Demo</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>{lang === 'sl' ? 'Strežniško (Sheets)' : 'Server (Sheets)'}</span>
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
                       {u.phone || '—'}
@@ -439,39 +699,55 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
                         : `${u.groupName || '—'}${u.groupLevel ? ` (${translateSkillLevel(u.groupLevel, lang)})` : ''} · ${u.hourlyRateEur || 25} €/h`}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={!canToggle}
-                        onClick={() => onToggleUserActive(u)}
-                        title={
-                          isSelf
-                            ? lang === 'sl'
-                              ? 'Ne morete deaktivirati lastnega računa.'
-                              : 'Cannot deactivate your own account.'
-                            : isLastManager
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTarget(u);
+                            setResetPassword('');
+                            setResetPin('');
+                            setResetError('');
+                            setShowResetPass(false);
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 border border-slate-200 text-slate-700 hover:bg-slate-100 transition"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-[#EA580C]" />
+                          <span>{lang === 'sl' ? 'Geslo / PIN' : 'Reset'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canToggle}
+                          onClick={() => onToggleUserActive(u)}
+                          title={
+                            isSelf
                               ? lang === 'sl'
-                                ? 'Vsaj en administrator mora ostati aktiven.'
-                                : 'At least one admin must stay active.'
-                              : undefined
-                        }
-                        className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border transition disabled:opacity-40 ${
-                          u.active
-                            ? 'border-slate-200 text-slate-700 hover:border-red-300 hover:text-red-700 hover:bg-red-50'
-                            : 'border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
-                        }`}
-                      >
-                        {u.active ? (
-                          <>
-                            <UserMinus className="w-3.5 h-3.5" />
-                            <span>{lang === 'sl' ? 'Deaktiviraj' : 'Deactivate'}</span>
-                          </>
-                        ) : (
-                          <>
-                            <UserCheck className="w-3.5 h-3.5" />
-                            <span>{lang === 'sl' ? 'Aktiviraj' : 'Activate'}</span>
-                          </>
-                        )}
-                      </button>
+                                ? 'Ne morete deaktivirati lastnega računa.'
+                                : 'Cannot deactivate your own account.'
+                              : isLastManager
+                                ? lang === 'sl'
+                                  ? 'Vsaj en administrator mora ostati aktiven.'
+                                  : 'At least one admin must stay active.'
+                                : undefined
+                          }
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border transition disabled:opacity-40 ${
+                            u.active
+                              ? 'border-slate-200 text-slate-700 hover:border-red-300 hover:text-red-700 hover:bg-red-50'
+                              : 'border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {u.active ? (
+                            <>
+                              <UserMinus className="w-3.5 h-3.5" />
+                              <span>{lang === 'sl' ? 'Deaktiviraj' : 'Deactivate'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>{lang === 'sl' ? 'Aktiviraj' : 'Activate'}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -480,6 +756,143 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
           </table>
         </div>
       </section>
+
+      {/* Secure Password / PIN Reset Modal */}
+      {resetTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[2px] p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setResetTarget(null);
+          }}
+        >
+          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold text-[#0B1B2B] flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#EA580C] shrink-0" />
+                  <span className="truncate">
+                    {lang === 'sl'
+                      ? `Ponastavitev prijave — ${resetTarget.fullName}`
+                      : `Reset Credentials — ${resetTarget.fullName}`}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {lang === 'sl'
+                    ? 'Pustite polje prazno, če ga ne želite spremeniti.'
+                    : 'Leave a field blank to keep the existing value.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                aria-label="Close"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleResetSubmit(e)} className="p-5 space-y-4">
+              {resetError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-bold text-red-800">
+                  {resetError}
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-bold text-slate-700">
+                    {lang === 'sl' ? 'Novo močno geslo (vsaj 8 znakov)' : 'New strong password (min 8 chars)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetPassword(generateStrongPassword(12));
+                      setShowResetPass(true);
+                    }}
+                    className="text-xs font-bold text-[#EA580C] hover:underline inline-flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{lang === 'sl' ? 'Generiraj' : 'Generate'}</span>
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showResetPass ? 'text' : 'password'}
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    placeholder={lang === 'sl' ? 'Pustite prazno za ohranitev' : 'Leave blank to keep'}
+                    className="w-full min-h-[46px] pl-3.5 pr-10 rounded-xl border border-slate-300 text-sm text-[#0B1B2B]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPass((v) => !v)}
+                    aria-label="Toggle password"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500"
+                  >
+                    {showResetPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {resetPassword.length > 0 && (
+                  <div className="mt-1.5 h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        resetPassStrength === 'strong'
+                          ? 'w-full bg-emerald-600'
+                          : resetPassStrength === 'medium'
+                            ? 'w-2/3 bg-amber-500'
+                            : 'w-1/3 bg-red-500'
+                      }`}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-bold text-slate-700">
+                    {lang === 'sl' ? 'Nova PIN koda (4–6 števk)' : 'New PIN (4–6 digits)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setResetPin(generateSafePin(6))}
+                    className="text-xs font-bold text-[#EA580C] hover:underline inline-flex items-center gap-1"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{lang === 'sl' ? 'Varen PIN' : 'Safe PIN'}</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={resetPin}
+                  onChange={(e) => setResetPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder={lang === 'sl' ? 'Pustite prazno za ohranitev' : 'Leave blank to keep'}
+                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 font-mono text-base font-bold text-[#0B1B2B]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setResetTarget(null)}
+                  className="min-h-[46px] rounded-xl border border-slate-300 text-sm font-bold text-slate-700"
+                >
+                  {lang === 'sl' ? 'Prekliči' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetSaving}
+                  className="min-h-[46px] rounded-xl bg-[#0B1B2B] hover:bg-slate-800 text-white text-sm font-bold disabled:opacity-50"
+                >
+                  {lang === 'sl' ? 'Shrani šifrirano' : 'Save Encrypted'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

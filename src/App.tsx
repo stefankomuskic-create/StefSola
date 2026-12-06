@@ -1,16 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Calculator,
   Calendar,
   CloudOff,
   Database,
+  FlaskConical,
   Globe,
   History,
   LayoutDashboard,
   LogOut,
   Mountain,
   RefreshCw,
+  RotateCcw,
   Siren,
   Users,
   Wifi,
@@ -59,10 +61,17 @@ import {
   formatSlovenianTimestamp,
   getTodayIsoDate,
   initGoogleSheetsTabs,
+  loadDemoDatabase,
+  loadDemoModeFlag,
+  loadDemoSession,
   loadLocalDatabase,
   loadSavedSession,
   loadSchoolConfig,
   pushQueueToGoogleSheets,
+  resetDemoDatabase,
+  saveDemoDatabase,
+  saveDemoModeFlag,
+  saveDemoSession,
   saveLocalDatabase,
   saveSchoolConfig,
   saveSession,
@@ -82,6 +91,11 @@ import type {
   UserAccount,
   UserRole,
 } from './types/skiSchool';
+import {
+  hashCredential,
+  secureUserAccount,
+  stripUserSecretsForSession,
+} from './utils/credentialCrypto';
 import { formatBirthDate, formatDateDDMM } from './utils/dateFormat';
 import {
   checkBatchEligibility,
@@ -98,11 +112,16 @@ export default function App() {
     const saved = localStorage.getItem('alpinsola_lang_v1');
     return saved === 'en' ? 'en' : 'sl';
   });
-  const [db, setDb] = useState<SkiSchoolDatabase>(() => loadLocalDatabase());
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(() => loadDemoModeFlag());
+  const [db, setDb] = useState<SkiSchoolDatabase>(() =>
+    loadDemoModeFlag() ? loadDemoDatabase() : loadLocalDatabase(),
+  );
   const [config, setConfig] = useState<SchoolConfig>(() => loadSchoolConfig());
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => loadSavedSession());
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
+    loadDemoModeFlag() ? loadDemoSession() : loadSavedSession(),
+  );
   const [activeSection, setActiveSection] = useState<ActiveSection>(() => {
-    const session = loadSavedSession();
+    const session = loadDemoModeFlag() ? loadDemoSession() : loadSavedSession();
     return session?.role === 'MANAGER' ? 'manager' : 'field';
   });
 
@@ -154,10 +173,31 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // Persist DB & language locally (Offline-First)
+  // Persist DB & language locally (Demo DB is strictly isolated from real/production DB)
   useEffect(() => {
-    saveLocalDatabase(db);
-  }, [db]);
+    if (isDemoMode) {
+      saveDemoDatabase(db);
+    } else {
+      saveLocalDatabase(db);
+    }
+  }, [db, isDemoMode]);
+
+  // Auto-migrate any pre-existing non-demo local users from plaintext password/PIN to salted SHA-256 hashes
+  useEffect(() => {
+    if (isDemoMode) return;
+    const needsMigration = db.users.some(
+      (u) => Boolean(u.password && u.password.trim()) || Boolean(u.pin && u.pin.trim()),
+    );
+    if (!needsMigration) return;
+    let active = true;
+    void Promise.all(db.users.map((u) => secureUserAccount(u))).then((securedUsers) => {
+      if (!active) return;
+      setDb((prev) => ({ ...prev, users: securedUsers }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [isDemoMode, db.users]);
 
   useEffect(() => {
     localStorage.setItem('alpinsola_lang_v1', lang);
@@ -169,28 +209,59 @@ export default function App() {
     ? db.users.find((u) => u.id === currentUser.id) || currentUser
     : null;
 
+  const isSyncingRef = useRef(false);
+  const lastAutoSyncKeyRef = useRef('');
+
   const syncWithCloud = useCallback(
     async (silent = false, configOverride?: SchoolConfig) => {
-      if (!isEffectivelyOnline || isSyncing) return;
+      if (isDemoMode) {
+        if (!silent) {
+          showToast(
+            lang === 'sl'
+              ? 'Demo način — testni podatki ostanejo lokalno in se ne pošiljajo v Google Sheets.'
+              : 'Demo mode — mock data stays local and is never pushed to Google Sheets.',
+            'offline',
+          );
+        }
+        return;
+      }
+      if (!isEffectivelyOnline || isSyncingRef.current) return;
       const activeConfig = configOverride ?? config;
+      isSyncingRef.current = true;
       setIsSyncing(true);
       try {
         const nowTs = formatSlovenianTimestamp();
-        const pushRes = await pushQueueToGoogleSheets(activeConfig, db.queue);
+        const queueSnapshot = db.queue;
+        const pushRes = await pushQueueToGoogleSheets(activeConfig, queueSnapshot);
         if (!pushRes.ok) {
           const errMsg = pushRes.error || 'Napaka sinhronizacije';
           setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
-          if (!silent) showToast(errMsg, 'error');
+          // Always surface write failures so users never think data saved when it did not
+          showToast(errMsg, 'error');
           return;
         }
 
         if (activeConfig.gasWebAppUrl.trim()) {
           const pullRes = await fetchFromGoogleSheets(activeConfig);
           if (pullRes.ok && pullRes.children && pullRes.users && pullRes.history) {
-            setDb((prev) => ({
-              ...prev,
-              users: pullRes.users!.length > 0 ? pullRes.users! : prev.users,
-              children: pullRes.children!.length > 0 ? pullRes.children! : prev.children,
+            const pushedIds = new Set(queueSnapshot.map((q) => q.id));
+            setDb((prev) => {
+              const prevUsersById = new Map(prev.users.map((u) => [u.id, u]));
+              const mergedUsers =
+                pullRes.users!.length > 0
+                  ? pullRes.users!.map((remoteUser) => {
+                      const localUser = prevUsersById.get(remoteUser.id);
+                      return {
+                        ...remoteUser,
+                        passwordHash: remoteUser.passwordHash || localUser?.passwordHash,
+                        pinHash: remoteUser.pinHash || localUser?.pinHash,
+                      };
+                    })
+                  : prev.users;
+              return {
+                ...prev,
+                users: mergedUsers,
+                children: pullRes.children!.length > 0 ? pullRes.children! : prev.children,
               history:
                 pullRes.history!.length > 0
                   ? pullRes.history!
@@ -200,9 +271,13 @@ export default function App() {
               projects: prev.projects,
               assignments: prev.assignments,
               substitutions: prev.substitutions,
-              queue: pushRes.skippedReadOnly || pullRes.readOnlyMode ? prev.queue : [],
-              lastSyncedAt: nowTs,
-            }));
+              queue:
+                pushRes.skippedReadOnly || pullRes.readOnlyMode
+                  ? prev.queue
+                  : prev.queue.filter((q) => !pushedIds.has(q.id)),
+                lastSyncedAt: nowTs,
+              };
+            });
 
             if (pullRes.readOnlyMode && pullRes.warning) {
               setSyncStatus({ tone: 'warning', message: pullRes.warning, at: nowTs });
@@ -210,8 +285,8 @@ export default function App() {
             } else {
               const okMsg =
                 lang === 'sl'
-                  ? `Povezava uspešna (${pullRes.children.length} otrok, ${pullRes.users.length} uporabnikov).`
-                  : `Sync successful (${pullRes.children.length} children, ${pullRes.users.length} users).`;
+                  ? `Povezava uspešna (${pullRes.children.length} otrok, ${pullRes.users.length} uporabnikov v Google Sheets).`
+                  : `Sync successful (${pullRes.children.length} children, ${pullRes.users.length} users in Google Sheets).`;
               setSyncStatus({ tone: 'ok', message: okMsg, at: nowTs });
               if (!silent) showToast(t.syncedSuccessToast, 'ok');
             }
@@ -241,18 +316,28 @@ export default function App() {
           if (!silent) showToast(t.syncedSuccessToast, 'ok');
         }
       } finally {
+        isSyncingRef.current = false;
         setIsSyncing(false);
       }
     },
-    [config, db.queue, isEffectivelyOnline, isSyncing, lang, showToast, t.syncedSuccessToast],
+    [config, db.queue, isDemoMode, isEffectivelyOnline, lang, showToast, t.syncedSuccessToast],
   );
 
-  // Auto-flush offline queue when connection is restored
+  // Auto-flush offline queue once per unique batch when online (prevents infinite error retry loop)
   useEffect(() => {
-    if (isEffectivelyOnline && db.queue.length > 0) {
-      syncWithCloud(true);
+    if (isDemoMode || !isEffectivelyOnline) {
+      lastAutoSyncKeyRef.current = '';
+      return;
     }
-  }, [isEffectivelyOnline, db.queue.length, syncWithCloud]);
+    if (db.queue.length === 0) {
+      lastAutoSyncKeyRef.current = '';
+      return;
+    }
+    const queueKey = db.queue.map((q) => q.id).join(',');
+    if (queueKey === lastAutoSyncKeyRef.current) return;
+    lastAutoSyncKeyRef.current = queueKey;
+    void syncWithCloud(true);
+  }, [isDemoMode, isEffectivelyOnline, db.queue, syncWithCloud]);
 
   const enqueueAndSync = useCallback(
     (
@@ -266,8 +351,8 @@ export default function App() {
 
       setDb((prev) => {
         const updated = updater(prev, eventId, ts);
-        if (isEffectivelyOnline && !config.gasWebAppUrl.trim()) {
-          // Online local mode: immediately synced
+        if (isDemoMode || (isEffectivelyOnline && !config.gasWebAppUrl.trim())) {
+          // Demo or local mode: immediately synced locally, never queued for real Google Sheets
           return {
             ...updated,
             history: updated.history.map((h) => (h.id === eventId ? { ...h, synced: true } : h)),
@@ -280,25 +365,103 @@ export default function App() {
         };
       });
 
-      if (!isEffectivelyOnline) {
+      if (!isDemoMode && !isEffectivelyOnline) {
         showToast(t.savedOfflineToast, 'offline');
       } else {
         showToast(onlineSuccessMsg, 'ok');
       }
     },
-    [config.gasWebAppUrl, isEffectivelyOnline, showToast, t.savedOfflineToast],
+    [config.gasWebAppUrl, isDemoMode, isEffectivelyOnline, showToast, t.savedOfflineToast],
   );
 
   const handleLogin = (user: UserAccount) => {
     setCurrentUser(user);
-    saveSession(user);
+    if (isDemoMode) {
+      saveDemoSession(user);
+    } else {
+      saveSession(user);
+    }
     setActiveSection(user.role === 'MANAGER' ? 'manager' : 'field');
   };
 
   const handleLogout = () => {
     setCurrentUser(null);
-    saveSession(null);
+    if (isDemoMode) {
+      saveDemoSession(null);
+    } else {
+      saveSession(null);
+    }
   };
+
+  const handleEnterDemoMode = useCallback(
+    (autoLoginManager = true) => {
+      const demoDb = loadDemoDatabase();
+      saveDemoModeFlag(true);
+      setIsDemoMode(true);
+      setDb(demoDb);
+      setSyncStatus(null);
+      lastAutoSyncKeyRef.current = '';
+
+      if (autoLoginManager) {
+        const demoManager =
+          demoDb.users.find((u) => u.active && u.role === 'MANAGER') ||
+          demoDb.users.find((u) => u.active) ||
+          null;
+        setCurrentUser(demoManager);
+        saveDemoSession(demoManager);
+        setActiveSection(demoManager?.role === 'MANAGER' ? 'manager' : 'field');
+      } else {
+        setCurrentUser(null);
+        saveDemoSession(null);
+      }
+
+      showToast(
+        lang === 'sl'
+          ? 'Demo način vklopljen — testirate z namišljenimi podatki (vaši pravi podatki in Google Sheets so zaščiteni).'
+          : 'Demo mode enabled — testing with mock data (your real data and Google Sheets are safely isolated).',
+        'ok',
+      );
+    },
+    [lang, showToast],
+  );
+
+  const handleExitDemoMode = useCallback(() => {
+    saveDemoModeFlag(false);
+    setIsDemoMode(false);
+    const realDb = loadLocalDatabase();
+    const realSession = loadSavedSession();
+    setDb(realDb);
+    setCurrentUser(realSession);
+    setSyncStatus(null);
+    lastAutoSyncKeyRef.current = '';
+    setActiveSection(realSession?.role === 'MANAGER' ? 'manager' : 'field');
+    showToast(
+      lang === 'sl'
+        ? 'Demo način izklopljen — povrnjeni so vaši pravi podatki.'
+        : 'Exited Demo mode — your real data has been restored.',
+      'ok',
+    );
+  }, [lang, showToast]);
+
+  const handleResetDemoData = useCallback(() => {
+    const fresh = resetDemoDatabase();
+    setDb(fresh);
+    setCurrentUser((prev) => {
+      const nextUser =
+        (prev && fresh.users.find((u) => u.id === prev.id)) ||
+        fresh.users.find((u) => u.active && u.role === 'MANAGER') ||
+        fresh.users[0] ||
+        null;
+      saveDemoSession(nextUser);
+      return nextUser;
+    });
+    showToast(
+      lang === 'sl'
+        ? 'Demo podatki so ponastavljeni na začetno stanje.'
+        : 'Demo mock data has been reset to defaults.',
+      'ok',
+    );
+  }, [lang, showToast]);
 
   const handleCheckIn = (child: ChildRecord) => {
     if (!activeUserRecord) return;
@@ -1057,35 +1220,86 @@ export default function App() {
     );
   };
 
-  const handleAddInstructor = (newUser: Omit<UserAccount, 'id' | 'active'>) => {
+  const handleAddInstructor = async (newUser: Omit<UserAccount, 'id' | 'active'>) => {
     setShowAddInstructorModal(false);
     const userId = `USR-${Date.now().toString(36).toUpperCase().slice(-5)}`;
     const isAdmin = newUser.role === 'MANAGER';
+    const baseUser: UserAccount = { ...newUser, id: userId, active: true };
+    const storedUser = isDemoMode ? baseUser : await secureUserAccount(baseUser);
 
     enqueueAndSync(
       (prev) => ({
         ...prev,
-        users: [...prev.users, { ...newUser, id: userId, active: true }],
+        users: [...prev.users, storedUser],
       }),
       (eventId, ts) => ({
         id: eventId,
         action: 'upsert_user',
         createdAt: ts,
         summarySl: isAdmin
-          ? `Nov administrator: ${newUser.fullName}`
-          : `Nov učitelj: ${newUser.fullName}`,
+          ? `Nov administrator: ${storedUser.fullName}`
+          : `Nov učitelj: ${storedUser.fullName}`,
         summaryEn: isAdmin
-          ? `New administrator: ${newUser.fullName}`
-          : `New instructor: ${newUser.fullName}`,
-        payload: { user: { ...newUser, id: userId, active: true }, timestamp: ts },
+          ? `New administrator: ${storedUser.fullName}`
+          : `New instructor: ${storedUser.fullName}`,
+        payload: { user: storedUser, timestamp: ts },
       }),
       isAdmin
         ? lang === 'sl'
-          ? 'Administrator uspešno dodan.'
-          : 'Administrator added.'
+          ? 'Administrator uspešno dodan (prijavni podatki so šifrirani).'
+          : 'Administrator added with encrypted credentials.'
         : lang === 'sl'
-          ? 'Učitelj uspešno dodan.'
-          : 'Instructor added.',
+          ? 'Učitelj uspešno dodan (prijavni podatki so šifrirani).'
+          : 'Instructor added with encrypted credentials.',
+    );
+  };
+
+  const handleResetUserCredentials = async (
+    userId: string,
+    nextCreds: { password?: string; pin?: string },
+  ) => {
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) return;
+
+    const nextPasswordHash = nextCreds.password
+      ? await hashCredential(nextCreds.password)
+      : target.passwordHash;
+    const nextPinHash = nextCreds.pin
+      ? await hashCredential(nextCreds.pin)
+      : target.pinHash;
+
+    const updatedUser: UserAccount = isDemoMode
+      ? {
+          ...target,
+          password: nextCreds.password || target.password,
+          pin: nextCreds.pin || target.pin,
+          passwordHash: nextPasswordHash,
+          pinHash: nextPinHash,
+        }
+      : {
+          ...target,
+          password: '',
+          pin: '',
+          passwordHash: nextPasswordHash,
+          pinHash: nextPinHash,
+        };
+
+    enqueueAndSync(
+      (prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.id === userId ? updatedUser : u)),
+      }),
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'upsert_user',
+        createdAt: ts,
+        summarySl: `Ponastavitev prijave: ${target.fullName}`,
+        summaryEn: `Reset credentials: ${target.fullName}`,
+        payload: { user: updatedUser, timestamp: ts },
+      }),
+      lang === 'sl'
+        ? `Prijavni podatki za ${target.fullName} so varno posodobljeni in šifrirani.`
+        : `Credentials for ${target.fullName} securely updated and encrypted.`,
     );
   };
 
@@ -1132,6 +1346,83 @@ export default function App() {
     );
   };
 
+  const handlePushAllUsersToSheets = useCallback(async () => {
+    if (isDemoMode) {
+      showToast(
+        lang === 'sl'
+          ? 'Ste v Demo načinu. Najprej zapustite Demo način, da v Google Sheets ne zapišete testnih podatkov.'
+          : 'You are in Demo Mode. Exit Demo Mode first before pushing real users to Google Sheets.',
+        'offline',
+      );
+      return;
+    }
+    if (!config.gasWebAppUrl.trim()) {
+      const msg =
+        lang === 'sl'
+          ? 'Najprej nastavite Google Apps Script URL (/exec) v zavihku "Povezava in čakalna vrsta".'
+          : 'Configure the Google Apps Script URL (/exec) in "Connection & Queue" first.';
+      setSyncStatus({ tone: 'warning', message: msg, at: formatSlovenianTimestamp() });
+      showToast(msg, 'error');
+      return;
+    }
+    if (!isEffectivelyOnline) {
+      const msg =
+        lang === 'sl'
+          ? 'Naprava je brez povezave. Za zapis v Google Sheets vklopite internet.'
+          : 'Device is offline. Go online to push users to Google Sheets.';
+      setSyncStatus({ tone: 'error', message: msg, at: formatSlovenianTimestamp() });
+      showToast(msg, 'error');
+      return;
+    }
+    if (isSyncingRef.current) return;
+    isSyncingRef.current = true;
+    setIsSyncing(true);
+    try {
+      const nowTs = formatSlovenianTimestamp();
+      const securedUsers = await Promise.all(db.users.map((u) => secureUserAccount(u)));
+      const userEvents: OfflineQueueItem[] = securedUsers.map((u, idx) => ({
+        id: `evt_push_usr_${Date.now()}_${idx}`,
+        action: 'upsert_user',
+        createdAt: nowTs,
+        summarySl: `Zapis uporabnika: ${u.fullName}`,
+        summaryEn: `Upsert user: ${u.fullName}`,
+        payload: { user: u, timestamp: nowTs },
+      }));
+
+      const pushRes = await pushQueueToGoogleSheets(config, userEvents);
+      if (!pushRes.ok) {
+        const errMsg = pushRes.error || 'Zapis uporabnikov v Google Sheets ni uspel.';
+        setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
+        showToast(errMsg, 'error');
+        return;
+      }
+      if (pushRes.skippedReadOnly) {
+        const warnMsg =
+          lang === 'sl'
+            ? 'Povezava je v načinu samo branje (URL Google Preglednice). Za zapisovanje uporabnikov potrebujete Apps Script Web App URL (/exec).'
+            : 'Connection is read-only (Google Sheet URL). Use an Apps Script Web App URL (/exec) to write users.';
+        setSyncStatus({ tone: 'warning', message: warnMsg, at: nowTs });
+        showToast(warnMsg, 'offline');
+        return;
+      }
+
+      const okMsg =
+        lang === 'sl'
+          ? `Uspešno zapisanih ${db.users.length} uporabnikov v Google Sheets zavihek "Uporabniki".`
+          : `Successfully saved ${db.users.length} users to the Google Sheets "Uporabniki" tab.`;
+      setSyncStatus({ tone: 'ok', message: okMsg, at: nowTs });
+      setDb((prev) => ({
+        ...prev,
+        queue: prev.queue.filter((q) => q.action !== 'upsert_user'),
+        lastSyncedAt: nowTs,
+      }));
+      showToast(okMsg, 'ok');
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncing(false);
+    }
+  }, [config, db.users, isDemoMode, isEffectivelyOnline, lang, showToast]);
+
   const handleToggleProductionMode = (enabled: boolean) => {
     const nextConfig: SchoolConfig = { ...config, productionMode: enabled };
     setConfig(nextConfig);
@@ -1148,7 +1439,11 @@ export default function App() {
     );
   };
 
-  const handleInitializeProduction = (payload: ProductionInitPayload) => {
+  const handleInitializeProduction = async (payload: ProductionInitPayload) => {
+    if (isDemoMode) {
+      saveDemoModeFlag(false);
+      setIsDemoMode(false);
+    }
     const today = getTodayIsoDate();
     const endDateObj = new Date();
     endDateObj.setDate(endDateObj.getDate() + 30);
@@ -1158,7 +1453,7 @@ export default function App() {
     const adminId = `USR-ADM-${Date.now().toString(36).toUpperCase().slice(-4)}`;
     const projectId = `PRJ-${Date.now().toString(36).toUpperCase().slice(-4)}`;
 
-    const adminUser: UserAccount = {
+    const adminUser = await secureUserAccount({
       id: adminId,
       username: payload.adminUsername,
       password: payload.adminPassword,
@@ -1169,7 +1464,7 @@ export default function App() {
       currentSlope: 'Pisarna / Baza',
       hourlyRateEur: 30,
       active: true,
-    };
+    });
 
     const initialProject: SkiProject = {
       id: projectId,
@@ -1189,16 +1484,19 @@ export default function App() {
     setConfig(nextConfig);
     saveSchoolConfig(nextConfig);
 
-    const queueItem: OfflineQueueItem | null = nextConfig.gasWebAppUrl.trim()
-      ? {
-          id: `evt_prod_${Date.now()}`,
-          action: 'upsert_user',
-          createdAt: ts,
-          summarySl: `Produkcijski administrator: ${adminUser.fullName}`,
-          summaryEn: `Production administrator: ${adminUser.fullName}`,
-          payload: { user: adminUser, timestamp: ts },
-        }
-      : null;
+    const queueItem: OfflineQueueItem = {
+      id: `evt_prod_${Date.now()}`,
+      action: 'upsert_user',
+      createdAt: ts,
+      summarySl: `Produkcijski administrator: ${adminUser.fullName}`,
+      summaryEn: `Production administrator: ${adminUser.fullName}`,
+      payload: { user: adminUser, timestamp: ts },
+    };
+
+    // Prevent the auto-sync effect from racing with our direct push below
+    if (nextConfig.gasWebAppUrl.trim() && isEffectivelyOnline) {
+      lastAutoSyncKeyRef.current = queueItem.id;
+    }
 
     setDb({
       projects: [initialProject],
@@ -1207,18 +1505,52 @@ export default function App() {
       users: [adminUser],
       children: [],
       history: [],
-      queue: queueItem ? [queueItem] : [],
+      queue: nextConfig.gasWebAppUrl.trim() ? [queueItem] : [],
       lastSyncedAt: null,
     });
 
-    setCurrentUser(adminUser);
-    saveSession(adminUser);
-    showToast(
-      lang === 'sl'
-        ? `Produkcijska baza pripravljena! Prijavljeni ste kot ${adminUser.fullName} (PIN ${adminUser.pin}).`
-        : `Production database initialized! Signed in as ${adminUser.fullName}.`,
-      'ok',
-    );
+    const cleanSessionUser = stripUserSecretsForSession(adminUser);
+    setCurrentUser(cleanSessionUser);
+    saveSession(cleanSessionUser);
+
+    if (nextConfig.gasWebAppUrl.trim() && isEffectivelyOnline) {
+      isSyncingRef.current = true;
+      setIsSyncing(true);
+      try {
+        const pushRes = await pushQueueToGoogleSheets(nextConfig, [queueItem]);
+        if (pushRes.ok && !pushRes.skippedReadOnly) {
+          const okMsg =
+            lang === 'sl'
+              ? `Produkcijska baza pripravljena in administrator ${adminUser.fullName} varno zapisan v Google Sheets!`
+              : `Production database ready and administrator ${adminUser.fullName} securely saved to Google Sheets!`;
+          setDb((prev) => ({
+            ...prev,
+            queue: prev.queue.filter((q) => q.id !== queueItem.id),
+            lastSyncedAt: ts,
+          }));
+          setSyncStatus({ tone: 'ok', message: okMsg, at: ts });
+          showToast(okMsg, 'ok');
+        } else {
+          const errMsg =
+            pushRes.error ||
+            (lang === 'sl'
+              ? 'Lokalni administrator je ustvarjen, zapis v Google Sheets pa ni uspel.'
+              : 'Local admin created, but saving to Google Sheets failed.');
+          setSyncStatus({ tone: 'error', message: errMsg, at: ts });
+          showToast(errMsg, 'error');
+        }
+      } finally {
+        isSyncingRef.current = false;
+        setIsSyncing(false);
+      }
+    } else {
+      showToast(
+        lang === 'sl'
+          ? `Produkcijska baza pripravljena! Prijavljeni ste kot ${adminUser.fullName} (prijavni podatki so šifrirani).`
+          : `Production database initialized! Signed in as ${adminUser.fullName} with encrypted credentials.`,
+        'ok',
+      );
+    }
   };
 
   const handleCloudAuthenticate = useCallback(
@@ -1227,11 +1559,27 @@ export default function App() {
       if (res.ok && res.user) {
         setDb((prev) => {
           const exists = prev.users.some((u) => u.id === res.user!.id);
+          const sanitizedCloudUser: UserAccount = {
+            ...res.user!,
+            password: '',
+            pin: '',
+          };
           return {
             ...prev,
             users: exists
-              ? prev.users.map((u) => (u.id === res.user!.id ? { ...u, ...res.user! } : u))
-              : [...prev.users, res.user!],
+              ? prev.users.map((u) =>
+                  u.id === sanitizedCloudUser.id
+                    ? {
+                        ...u,
+                        ...sanitizedCloudUser,
+                        passwordHash: sanitizedCloudUser.passwordHash || u.passwordHash,
+                        pinHash: sanitizedCloudUser.pinHash || u.pinHash,
+                        password: '',
+                        pin: '',
+                      }
+                    : u,
+                )
+              : [...prev.users, sanitizedCloudUser],
           };
         });
       }
@@ -2091,6 +2439,7 @@ export default function App() {
       <LoginScreen
         users={db.users}
         config={config}
+        isDemoMode={isDemoMode}
         isOnline={isEffectivelyOnline}
         isSyncing={isSyncing}
         lang={lang}
@@ -2098,6 +2447,8 @@ export default function App() {
         onLogin={handleLogin}
         onSyncUsers={() => syncWithCloud(false)}
         onCloudAuthenticate={handleCloudAuthenticate}
+        onEnterDemoMode={() => handleEnterDemoMode(true)}
+        onExitDemoMode={handleExitDemoMode}
       />
     );
   }
@@ -2121,19 +2472,21 @@ export default function App() {
     : null;
 
   return (
-    <div className="min-h-screen bg-[#F4F7FA] text-[#0B1B2B] flex flex-col lg:flex-row">
+    <div className="min-h-screen w-full overflow-x-clip bg-[#F4F7FA] text-[#0B1B2B] flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 bg-[#0B1B2B] text-white shrink-0 sticky top-0 h-dvh max-h-dvh overflow-y-auto">
-        <div className="px-5 py-3.5 border-b border-white/10 flex items-center gap-2.5 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-[#EA580C] flex items-center justify-center shrink-0">
-            <Mountain className="w-4 h-4 text-white" />
+      <aside className="hidden lg:flex lg:flex-col lg:w-60 xl:w-64 bg-[#0B1B2B] text-white shrink-0 sticky top-0 h-screen max-h-screen overflow-hidden">
+        <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-[#EA580C] flex items-center justify-center shrink-0">
+              <Mountain className="w-4 h-4 text-white" />
+            </div>
+            <span className="text-base font-extrabold font-display tracking-tight whitespace-nowrap truncate">
+              {t.appName}
+            </span>
           </div>
-          <span className="text-lg font-extrabold font-display tracking-tight whitespace-nowrap">
-            {t.appName}
-          </span>
         </div>
 
-        <nav className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1">
+        <nav className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -2142,7 +2495,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`w-full min-h-[44px] px-3.5 rounded-xl text-sm font-bold flex items-center gap-3 transition whitespace-nowrap ${
+                className={`w-full min-h-[40px] px-3 rounded-xl text-sm font-bold flex items-center gap-2.5 transition whitespace-nowrap ${
                   active
                     ? 'bg-[#EA580C] text-white'
                     : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -2155,13 +2508,13 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-3 border-t border-white/10 space-y-2 shrink-0">
+        <div className="p-2.5 border-t border-white/10 space-y-1.5 shrink-0">
           {isManager && (
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowShortcutsModal(true)}
-                className="min-h-[38px] px-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                className="min-h-[34px] px-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
               >
                 <Zap className="w-3.5 h-3.5 text-[#FDBA74] shrink-0" />
                 <span>{lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}</span>
@@ -2169,7 +2522,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowNotificationsModal(true)}
-                className="min-h-[38px] px-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                className="min-h-[34px] px-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
               >
                 <Bell className="w-3.5 h-3.5 text-[#FDBA74] shrink-0" />
                 <span>
@@ -2182,14 +2535,35 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => (isDemoMode ? handleExitDemoMode() : handleEnterDemoMode(true))}
+            className={`w-full min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-2 transition ${
+              isDemoMode
+                ? 'bg-violet-500 hover:bg-violet-600 text-white'
+                : 'bg-white/10 hover:bg-white/15 text-violet-200 border border-white/10'
+            }`}
+          >
+            <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {isDemoMode
+                ? lang === 'sl'
+                  ? 'Zapusti Demo način'
+                  : 'Exit Demo Mode'
+                : lang === 'sl'
+                  ? 'Demo način (test)'
+                  : 'Demo Mode (Test)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowSosModal(true)}
-            className="w-full min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition"
+            className="w-full min-h-[36px] px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition"
           >
             <Siren className="w-4 h-4 shrink-0" />
             <span>{t.sosTitle}</span>
           </button>
 
-          <div className="rounded-xl bg-white/5 px-3 py-2 flex items-center justify-between gap-2">
+          <div className="rounded-xl bg-white/8 border border-white/10 px-2.5 py-2 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-bold text-white truncate">
                 {activeUserRecord.fullName}
@@ -2202,7 +2576,7 @@ export default function App() {
               type="button"
               onClick={handleLogout}
               title={t.logout}
-              className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-red-500/80 text-[11px] font-bold text-white inline-flex items-center gap-1.5 transition shrink-0"
+              className="min-h-[34px] px-2.5 rounded-lg bg-red-500/20 hover:bg-red-600 border border-red-400/30 text-[11px] font-extrabold text-red-100 hover:text-white inline-flex items-center gap-1.5 transition shrink-0"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>{t.logout}</span>
@@ -2213,28 +2587,37 @@ export default function App() {
 
       {/* Main Content Wrapper */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Compact Top Bar (48px mobile height to preserve zero-scroll space) */}
-        <header className="sticky top-0 z-30 h-12 lg:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-2.5 sm:px-4 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        {/* Compact Non-Overflowing Top Bar (Always shows Logout clearly on Desktop + Mobile) */}
+        <header className="sticky top-0 z-30 min-h-12 lg:min-h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-2.5 sm:px-4 lg:px-6 py-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <div className="lg:hidden w-6 h-6 rounded-md bg-[#EA580C] flex items-center justify-center shrink-0">
               <Mountain className="w-3.5 h-3.5 text-white" />
             </div>
-            <span className="font-display font-extrabold text-sm sm:text-base lg:text-lg text-[#0B1B2B] truncate hidden sm:inline">
+            <span className="lg:hidden font-display font-extrabold text-sm sm:text-base text-[#0B1B2B] truncate hidden sm:inline">
               {t.appName}
             </span>
+            <div className="hidden lg:flex items-center gap-2 min-w-0">
+              <span className="text-sm font-extrabold text-[#0B1B2B] truncate">
+                {activeUserRecord.fullName}
+              </span>
+              <span className="text-xs font-bold text-slate-500 truncate hidden xl:inline">
+                · {isManager ? t.roleManager : t.roleInstructor}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {isManager && (
               <>
                 <button
                   type="button"
                   onClick={() => setShowShortcutsModal(true)}
                   aria-label={lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}
-                  className="min-h-[36px] px-2 sm:px-2.5 rounded-xl bg-orange-50 border border-orange-200 text-[#EA580C] text-xs font-extrabold inline-flex items-center gap-1 hover:bg-orange-100 whitespace-nowrap"
+                  title={lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}
+                  className="min-h-[36px] px-2 rounded-xl bg-orange-50 border border-orange-200 text-[#EA580C] text-xs font-extrabold inline-flex items-center gap-1 hover:bg-orange-100 whitespace-nowrap"
                 >
                   <Zap className="w-4 h-4 shrink-0" />
-                  <span className="hidden sm:inline">
+                  <span className="hidden 2xl:inline">
                     {lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}
                   </span>
                 </button>
@@ -2242,7 +2625,8 @@ export default function App() {
                   type="button"
                   onClick={() => setShowNotificationsModal(true)}
                   aria-label={lang === 'sl' ? 'Obvestila' : 'Alerts'}
-                  className={`min-h-[36px] px-2 sm:px-2.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition ${
+                  title={lang === 'sl' ? 'Obvestila' : 'Alerts'}
+                  className={`min-h-[36px] px-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition ${
                     activeAlertCount > 0
                       ? 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -2260,12 +2644,41 @@ export default function App() {
 
             <PWAInstallButton lang={lang} variant="subtle" />
 
+            {/* Demo Mode Quick Toggle Button (Always Accessible on Desktop + Mobile) */}
+            <button
+              type="button"
+              onClick={() => (isDemoMode ? handleExitDemoMode() : handleEnterDemoMode(true))}
+              title={
+                isDemoMode
+                  ? lang === 'sl'
+                    ? 'Zapusti Demo način in se vrni na prave podatke'
+                    : 'Exit Demo Mode and return to real data'
+                  : lang === 'sl'
+                    ? 'Preizkusi aplikacijo z namišljenimi demo podatki'
+                    : 'Test the app with mock demo data'
+              }
+              className={`min-h-[36px] px-2 sm:px-2.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+                isDemoMode
+                  ? 'bg-violet-600 border-violet-600 text-white hover:bg-violet-700'
+                  : 'bg-violet-50 border-violet-200 text-violet-800 hover:bg-violet-100'
+              }`}
+            >
+              <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isDemoMode
+                  ? lang === 'sl'
+                    ? 'Demo · Izhod'
+                    : 'Demo · Exit'
+                  : 'Demo'}
+              </span>
+            </button>
+
             {/* Offline Simulator / Connectivity Toggle */}
             <button
               type="button"
               onClick={() => setSimulateOffline((v) => !v)}
               title={isEffectivelyOnline ? t.simulateOffline : t.goOnline}
-              className={`min-h-[36px] px-2 sm:px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+              className={`min-h-[36px] px-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
                 isEffectivelyOnline
                   ? 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
                   : 'bg-amber-100 border-amber-400 text-amber-950'
@@ -2276,7 +2689,7 @@ export default function App() {
               ) : (
                 <WifiOff className="w-4 h-4 text-amber-800 shrink-0" />
               )}
-              <span className="hidden md:inline">
+              <span className="hidden 2xl:inline">
                 {isEffectivelyOnline ? t.onlineMode : t.offlineMode}
               </span>
               {db.queue.length > 0 && (
@@ -2292,35 +2705,67 @@ export default function App() {
               onClick={() => syncWithCloud(false)}
               disabled={!isEffectivelyOnline || isSyncing}
               aria-label={t.syncNow}
-              className="min-h-[36px] px-2 sm:px-3 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center gap-1.5 hover:bg-slate-200/70 disabled:opacity-40 whitespace-nowrap"
+              title={t.syncNow}
+              className="min-h-[36px] px-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center gap-1.5 hover:bg-slate-200/70 disabled:opacity-40 whitespace-nowrap"
             >
               <RefreshCw className={`w-4 h-4 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span className="hidden md:inline">{isSyncing ? t.syncing : t.syncNow}</span>
+              <span className="hidden xl:inline">{isSyncing ? t.syncing : t.syncNow}</span>
             </button>
 
             {/* SL / EN Language Switch */}
             <button
               type="button"
               onClick={() => setLang((l) => (l === 'sl' ? 'en' : 'sl'))}
-              className="min-h-[36px] px-2 sm:px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-extrabold text-[#0B1B2B] inline-flex items-center gap-1 hover:bg-slate-50 whitespace-nowrap"
+              className="min-h-[36px] px-2 rounded-xl border border-slate-200 bg-white text-xs font-extrabold text-[#0B1B2B] inline-flex items-center gap-1 hover:bg-slate-50 whitespace-nowrap"
             >
               <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span>{lang.toUpperCase()}</span>
             </button>
 
-            {/* Always-Visible Logout Button (Desktop + Mobile) */}
+            {/* Always-Visible High-Contrast Logout Button (Desktop + Mobile) */}
             <button
               type="button"
               onClick={handleLogout}
               aria-label={t.logout}
               title={t.logout}
-              className="min-h-[36px] px-2 sm:px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-red-50 hover:border-red-200 hover:text-red-700 inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+              className="min-h-[36px] px-2.5 sm:px-3 rounded-xl border border-red-200 bg-red-50 text-xs font-extrabold text-red-700 hover:bg-red-600 hover:border-red-600 hover:text-white inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0"
             >
               <LogOut className="w-4 h-4 shrink-0" />
-              <span className="hidden lg:inline">{t.logout}</span>
+              <span className="hidden sm:inline">{t.logout}</span>
             </button>
           </div>
         </header>
+
+        {/* Active Demo Mode Banner */}
+        {isDemoMode && (
+          <div className="bg-violet-700 text-white px-3 sm:px-4 lg:px-8 py-2 text-xs font-bold flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2">
+              <FlaskConical className="w-4 h-4 shrink-0 text-violet-200" />
+              <span>
+                {lang === 'sl'
+                  ? 'DEMO NAČIN — testirate z namišljenimi podatki. Vaši pravi podatki in Google Sheets so varno zaščiteni.'
+                  : 'DEMO MODE — testing with mock data. Your real database and Google Sheets are safely isolated.'}
+              </span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetDemoData}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{lang === 'sl' ? 'Ponastavi demo' : 'Reset Demo'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExitDemoMode}
+                className="px-2.5 py-1 rounded-lg bg-white text-violet-900 hover:bg-violet-50 text-[11px] font-extrabold transition whitespace-nowrap"
+              >
+                {lang === 'sl' ? 'Zapusti Demo' : 'Exit Demo'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Non-sticky Offline Queue Banner */}
         {!isEffectivelyOnline && (
@@ -2466,6 +2911,7 @@ export default function App() {
           {activeSection === 'sheets' && isManager && (
             <SheetsAndApkHub
               config={config}
+              isDemoMode={isDemoMode}
               users={db.users}
               currentUserId={activeUserRecord.id}
               queue={db.queue}
@@ -2483,7 +2929,12 @@ export default function App() {
                 setShowAddInstructorModal(true);
               }}
               onToggleUserActive={handleToggleUserActive}
-              onInitializeProduction={handleInitializeProduction}
+              onInitializeProduction={(payload) => void handleInitializeProduction(payload)}
+              onPushAllUsersToSheets={() => void handlePushAllUsersToSheets()}
+              onEnterDemoMode={() => handleEnterDemoMode(true)}
+              onExitDemoMode={handleExitDemoMode}
+              onResetDemoData={handleResetDemoData}
+              onResetUserCredentials={handleResetUserCredentials}
             />
           )}
         </main>
@@ -2671,7 +3122,7 @@ export default function App() {
             setShowAddInstructorModal(false);
             setAddUserDefaultRole('UCITELJ');
           }}
-          onSave={handleAddInstructor}
+          onSave={(u) => void handleAddInstructor(u)}
         />
       )}
 
