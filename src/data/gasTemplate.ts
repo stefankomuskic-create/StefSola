@@ -110,8 +110,28 @@ const SHEET_NAMES = {
   ZGODOVINA: 'Zgodovina_Dogodkov',
 };
 
+// Opcijsko: če skripto ustvarite samostojno (na script.google.com namesto iz Google Preglednice),
+// lahko sem prilepite ID preglednice (del URL-ja med /d/ in /edit), ali pustite prazno, da jo skripta ustvari sama.
+const SPREADSHEET_ID = '';
+
 function getAppSecret_() {
   return PropertiesService.getScriptProperties().getProperty('APP_SECRET') || '';
+}
+
+function getSpreadsheet_() {
+  const active = SpreadsheetApp.getActiveSpreadsheet();
+  if (active) return active;
+
+  const props = PropertiesService.getScriptProperties();
+  const configuredId = (SPREADSHEET_ID || props.getProperty('SPREADSHEET_ID') || '').trim();
+  if (configuredId) {
+    return SpreadsheetApp.openById(configuredId);
+  }
+
+  // Samostojna skripta brez povezane preglednice -> samodejno ustvari novo in shrani njen ID
+  const created = SpreadsheetApp.create('ŠtefŠola — Baza smučarske šole');
+  props.setProperty('SPREADSHEET_ID', created.getId());
+  return created;
 }
 
 function jsonResponse_(payload) {
@@ -142,7 +162,7 @@ function getOrCreateSheet_(ss, name, headers) {
 }
 
 function ensureSchema_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = getSpreadsheet_();
   getOrCreateSheet_(ss, SHEET_NAMES.OTROCI, [
     'ID_Otroka', 'Ime_Priimek', 'Starost', 'Ime_Starsa', 'Telefon_Starsa',
     'Sekundarni_Telefon', 'Stopnja_Znanja', 'Izposojena_Oprema',
@@ -196,7 +216,12 @@ function doGet(e) {
     const action = params.action || 'sync';
     const ss = ensureSchema_();
     if (action === 'init') {
-      return jsonResponse_({ ok: true, message: 'Zavihki inicializirani.', serverTime: nowIso_() });
+      return jsonResponse_({
+        ok: true,
+        message: 'Zavihki inicializirani.',
+        spreadsheetUrl: ss.getUrl(),
+        serverTime: nowIso_()
+      });
     }
     if (action === 'sync') {
       const otroci = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.OTROCI));

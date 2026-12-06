@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   BookOpen,
   Check,
+  CheckCircle2,
   CloudUpload,
   Code2,
   Copy,
@@ -9,11 +12,19 @@ import {
   Download,
   RefreshCw,
   Smartphone,
+  Sparkles,
 } from 'lucide-react';
 import { GAS_CODE_SOURCE, GOOGLE_SHEETS_SCHEMA } from '../data/gasTemplate';
 import { DICTIONARY } from '../data/i18n';
+import { classifyGoogleUrl } from '../services/offlineStore';
 import type { Language, OfflineQueueItem, SchoolConfig } from '../types/skiSchool';
 import { formatTimestampDDMM } from '../utils/dateFormat';
+
+interface SyncStatusBanner {
+  tone: 'ok' | 'warning' | 'error';
+  message: string;
+  at: string;
+}
 
 interface SheetsAndApkHubProps {
   config: SchoolConfig;
@@ -21,8 +32,10 @@ interface SheetsAndApkHubProps {
   isSyncing: boolean;
   isEffectivelyOnline: boolean;
   lastSyncedAt: string | null;
+  syncStatus: SyncStatusBanner | null;
   lang: Language;
-  onSaveConfig: (next: SchoolConfig) => void;
+  onSaveAndTestConfig: (next: SchoolConfig) => void;
+  onInitSheetTabs: (next: SchoolConfig) => Promise<void>;
   onSyncNow: () => void;
 }
 
@@ -32,8 +45,10 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   isSyncing,
   isEffectivelyOnline,
   lastSyncedAt,
+  syncStatus,
   lang,
-  onSaveConfig,
+  onSaveAndTestConfig,
+  onInitSheetTabs,
   onSyncNow,
 }) => {
   const t = DICTIONARY[lang];
@@ -43,19 +58,26 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   const [rescuePhone, setRescuePhone] = useState(config.rescuePhone);
   const [resortName, setResortName] = useState(config.resortName);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [activeTab, setActiveTab] = useState<'guide' | 'connect' | 'schema' | 'code' | 'apk'>('guide');
+  const [activeTab, setActiveTab] = useState<'guide' | 'connect' | 'schema' | 'code' | 'apk'>('connect');
+
+  const urlKind = useMemo(() => classifyGoogleUrl(gasUrl), [gasUrl]);
+
+  const buildNextConfig = (): SchoolConfig => ({
+    ...config,
+    gasWebAppUrl: gasUrl.trim(),
+    appSecret: secret.trim(),
+    managerPhone: managerPhone.trim(),
+    rescuePhone: rescuePhone.trim(),
+    resortName: resortName.trim() || 'Kranjska Gora',
+  });
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveConfig({
-      ...config,
-      gasWebAppUrl: gasUrl.trim(),
-      appSecret: secret.trim(),
-      managerPhone: managerPhone.trim(),
-      rescuePhone: rescuePhone.trim(),
-      resortName: resortName.trim() || 'Kranjska Gora',
-    });
-    setTimeout(() => onSyncNow(), 80);
+    onSaveAndTestConfig(buildNextConfig());
+  };
+
+  const handleInitClick = () => {
+    void onInitSheetTabs(buildNextConfig());
   };
 
   const handleCopyCode = async () => {
@@ -93,8 +115,8 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {(
           [
-            ['guide', lang === 'sl' ? 'Navodila Google Sheets' : 'Google Sheets Guide', BookOpen],
             ['connect', lang === 'sl' ? 'Povezava in čakalna vrsta' : 'Connection & Queue', CloudUpload],
+            ['guide', lang === 'sl' ? 'Navodila Google Sheets' : 'Google Sheets Guide', BookOpen],
             ['schema', lang === 'sl' ? 'Struktura stolpcev' : 'Sheet Columns', Database],
             ['code', 'Google Apps Script (Code.gs)', Code2],
             ['apk', lang === 'sl' ? 'Android .APK' : 'Android .APK', Smartphone],
@@ -185,13 +207,8 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
               </li>
               <li>
                 {lang === 'sl'
-                  ? 'Enkrat odprite pridobljeni URL s pripono ?action=init — skript bo sam ustvaril vse 4 zavihke (Otroci, Uporabniki, Trenutno_Stanje, Zgodovina_Dogodkov).'
-                  : 'Open the deployed URL once with ?action=init appended to auto-create all 4 formatted tabs.'}
-              </li>
-              <li>
-                {lang === 'sl'
-                  ? 'Kopirajte Web App URL v zavihek "Povezava in čakalna vrsta" ter kliknite Shrani in preizkusi povezavo.'
-                  : 'Paste the Web App URL into the "Connection & Queue" tab and click Save & Test Connection.'}
+                  ? 'Kopirajte pridobljeni Web App URL (konča se na /exec) v zavihek "Povezava in čakalna vrsta" in kliknite gumb "Ustvari 4 zavihke", nato "Shrani in preizkusi povezavo".'
+                  : 'Paste the Web App URL (ending in /exec) into the "Connection & Queue" tab, click "Initialize 4 Tabs", then "Save & Test Connection".'}
               </li>
             </ol>
           </section>
@@ -219,6 +236,58 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
                 placeholder="https://script.google.com/macros/s/AKfycb.../exec"
                 className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 font-mono text-xs text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
               />
+
+              {/* Live URL format feedback */}
+              {urlKind === 'gas_exec' && (
+                <p className="mt-1.5 text-xs font-semibold text-emerald-700 flex items-start gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {lang === 'sl'
+                      ? 'Pravilen Google Apps Script Web App naslov (/exec) — podprta je polna 2-smerna sinhronizacija.'
+                      : 'Valid Google Apps Script Web App URL (/exec) — full 2-way sync supported.'}
+                  </span>
+                </p>
+              )}
+              {urlKind === 'spreadsheet' && (
+                <p className="mt-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5 flex items-start gap-1.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span>
+                    {lang === 'sl'
+                      ? 'Prilepili ste povezavo do Google Preglednice (samo branje zavihkov ŠtefŠole). Za zapisovanje predaj nazaj v preglednico uporabite Google Apps Script Web App URL (/exec) iz zavihka "Code.gs". Za enkraten uvoz seznama otrok pa kliknite "Uvoz otrok" na Nadzorni plošči.'
+                      : 'You pasted a direct Google Sheet URL (read-only). For 2-way write-back, deploy Code.gs and paste the Apps Script /exec URL. For one-time student import, use "Import Students" on the Dashboard.'}
+                  </span>
+                </p>
+              )}
+              {urlKind === 'gas_dev' && (
+                <p className="mt-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {lang === 'sl'
+                      ? 'Testni /dev URL zahteva Google prijavo in ne deluje za sinhronizacijo. V Apps Script kliknite Uvedi → Nova uvedba → Spletna aplikacija in kopirajte URL, ki se konča na /exec.'
+                      : 'Test /dev URLs require Google sign-in. In Apps Script click Deploy → New deployment → Web app and copy the /exec URL.'}
+                  </span>
+                </p>
+              )}
+              {urlKind === 'gas_editor' && (
+                <p className="mt-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {lang === 'sl'
+                      ? 'To je naslov urejevalnika skripte, ne Web App URL. Kliknite Uvedi (Deploy) → Nova uvedba → Spletna aplikacija (Dostop: Kdorkoli) in prilepite naslov s končnico /exec.'
+                      : 'This is the script editor URL, not the Web App URL. Click Deploy → New deployment → Web app (Access: Anyone) and paste the /exec URL.'}
+                  </span>
+                </p>
+              )}
+              {urlKind === 'invalid' && (
+                <p className="mt-1.5 text-xs font-semibold text-red-700 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {lang === 'sl'
+                      ? 'Naslov mora biti varna HTTPS povezava oblike https://script.google.com/macros/s/.../exec'
+                      : 'URL must be a secure HTTPS link formatted as https://script.google.com/macros/s/.../exec'}
+                  </span>
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -272,14 +341,59 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={isSyncing}
-              className="w-full sm:w-auto min-h-[50px] px-6 rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] inline-flex items-center justify-center gap-2 transition disabled:opacity-50"
-            >
-              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{t.saveAndTestConnection}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={isSyncing}
+                className="w-full sm:w-auto min-h-[50px] px-6 rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] inline-flex items-center justify-center gap-2 transition disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{t.saveAndTestConnection}</span>
+              </button>
+
+              {urlKind === 'gas_exec' && (
+                <button
+                  type="button"
+                  onClick={handleInitClick}
+                  disabled={isSyncing || !isEffectivelyOnline}
+                  className="w-full sm:w-auto min-h-[50px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0B1B2B] text-sm font-bold inline-flex items-center justify-center gap-2 transition disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4 text-[#EA580C]" />
+                  <span>
+                    {lang === 'sl' ? 'Ustvari 4 zavihke (?action=init)' : 'Initialize 4 Tabs (?action=init)'}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* Live Connection Status Banner */}
+            {syncStatus && (
+              <div
+                className={`rounded-xl border p-3.5 text-xs sm:text-sm leading-relaxed ${
+                  syncStatus.tone === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : syncStatus.tone === 'warning'
+                      ? 'bg-amber-50 border-amber-200 text-amber-950'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {syncStatus.tone === 'ok' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  ) : syncStatus.tone === 'warning' ? (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold">{syncStatus.message}</div>
+                    <div className="font-mono text-[11px] opacity-75 mt-1">
+                      {formatTimestampDDMM(syncStatus.at)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </form>
 
           {/* Offline Queue Card */}

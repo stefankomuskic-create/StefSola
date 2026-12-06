@@ -928,6 +928,7 @@ export const INITIAL_DATABASE: SkiSchoolDatabase = {
   queue: [],
   projects: INITIAL_PROJECTS,
   assignments: INITIAL_ASSIGNMENTS,
+  substitutions: [],
   users: [
     {
       id: 'USR-01',

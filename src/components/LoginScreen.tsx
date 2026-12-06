@@ -121,7 +121,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <div className="mt-6 hidden lg:block border-t border-white/20 pt-5">
             <p className="text-xs font-semibold text-slate-300 mb-3">{t.quickDemoAccounts}</p>
             <div className="grid grid-cols-2 gap-3 text-sm">
-              {users.map((u) => (
+              {users.filter((u) => u.active).map((u) => (
                 <button
                   key={u.id}
                   type="button"
@@ -306,7 +306,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <div className="mt-7 pt-5 border-t border-slate-200 lg:hidden">
             <p className="text-xs font-semibold text-slate-500 mb-3">{t.quickDemoAccounts}</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {users.map((u) => (
+              {users.filter((u) => u.active).map((u) => (
                 <button
                   key={u.id}
                   type="button"

@@ -11,13 +11,16 @@ import {
   MapPin,
   Phone,
   Siren,
+  Stethoscope,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { DICTIONARY, SKI_SLOPES, SKILL_LEVELS, translateSkillLevel } from '../data/i18n';
+import { getTodayIsoDate } from '../services/offlineStore';
 import type {
   ChildRecord,
+  DailyGroupSubstitution,
   InstructorProjectAssignment,
   Language,
   SkillLevel,
@@ -25,7 +28,11 @@ import type {
   UserAccount,
 } from '../types/skiSchool';
 import { formatDateDDMM } from '../utils/dateFormat';
-import { checkChildInstructorEligibility, getInstructorSchedule } from '../utils/projectRules';
+import {
+  checkChildInstructorEligibility,
+  getEffectiveInstructorForChildOnDate,
+  getInstructorSchedule,
+} from '../utils/projectRules';
 import { CompactChildRow } from './CompactChildRow';
 
 interface InstructorViewProps {
@@ -33,6 +40,7 @@ interface InstructorViewProps {
   users: UserAccount[];
   projects: SkiProject[];
   assignments: InstructorProjectAssignment[];
+  substitutions: DailyGroupSubstitution[];
   childrenList: ChildRecord[];
   lang: Language;
   onChangeSlope: (slope: string) => void;
@@ -65,6 +73,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
   users,
   projects,
   assignments,
+  substitutions,
   childrenList,
   lang,
   onChangeSlope,
@@ -82,6 +91,7 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
   onOpenSos,
 }) => {
   const t = DICTIONARY[lang];
+  const todayIso = getTodayIsoDate();
   const [filter, setFilter] = useState<FilterKey>('all');
   const [selectedProjectFilter, setSelectedProjectFilter] = useState<string>('ALL');
   const [selectionMode, setSelectionMode] = useState(false);
@@ -103,9 +113,29 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
     [users],
   );
 
+  const todaySubstitutionsCovering = useMemo(
+    () =>
+      substitutions.filter(
+        (s) => s.dateIso === todayIso && s.toInstructorId === currentUser.id,
+      ),
+    [substitutions, todayIso, currentUser.id],
+  );
+
+  const todaySubstitutionsCoveredBy = useMemo(
+    () =>
+      substitutions.filter(
+        (s) => s.dateIso === todayIso && s.fromInstructorId === currentUser.id,
+      ),
+    [substitutions, todayIso, currentUser.id],
+  );
+
   const myChildrenAll = useMemo(
-    () => childrenList.filter((c) => c.currentInstructorId === currentUser.id),
-    [childrenList, currentUser.id],
+    () =>
+      childrenList.filter((c) => {
+        const eff = getEffectiveInstructorForChildOnDate(c, todayIso, substitutions);
+        return eff.instructorId === currentUser.id;
+      }),
+    [childrenList, currentUser.id, todayIso, substitutions],
   );
 
   const myChildren = useMemo(() => {
@@ -253,6 +283,32 @@ export const InstructorView: React.FC<InstructorViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Daily Substitution Notice (Covering / Covered) */}
+        {(todaySubstitutionsCovering.length > 0 || todaySubstitutionsCoveredBy.length > 0) && (
+          <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950 space-y-1">
+            {todaySubstitutionsCovering.map((sub) => (
+              <div key={sub.id} className="flex items-center gap-1.5 font-bold">
+                <Stethoscope className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>
+                  {lang === 'sl'
+                    ? `Danes (${formatDateDDMM(todayIso)}) nadomeščaš skupino: ${sub.fromInstructorName} (${sub.reason})`
+                    : `Today (${formatDateDDMM(todayIso)}) covering group: ${sub.fromInstructorName} (${sub.reason})`}
+                </span>
+              </div>
+            ))}
+            {todaySubstitutionsCoveredBy.map((sub) => (
+              <div key={sub.id} className="flex items-center gap-1.5 font-bold">
+                <Stethoscope className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>
+                  {lang === 'sl'
+                    ? `Tvojo skupino danes (${formatDateDDMM(todayIso)}) nadomešča: ${sub.toInstructorName} (${sub.reason})`
+                    : `Your group today (${formatDateDDMM(todayIso)}) is covered by: ${sub.toInstructorName} (${sub.reason})`}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Instructor Personal Project & Days Schedule Strip (Always Visible, Expandable to Exact Days) */}
         {mySchedule.length > 0 && (

@@ -20,7 +20,11 @@ import {
   translateScheduleSlot,
   translateSkillLevel,
 } from '../data/i18n';
-import { estimateDefaultPriceEur, getTodayIsoDate } from '../services/offlineStore';
+import {
+  estimateDefaultPriceEur,
+  fetchGoogleTextViaProxy,
+  getTodayIsoDate,
+} from '../services/offlineStore';
 import type {
   ChildRecord,
   Language,
@@ -231,30 +235,34 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
 
     setFetchingSheet(true);
     try {
-      const res = await fetch(csvUrl, { method: 'GET' });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      const proxyRes = await fetchGoogleTextViaProxy(csvUrl);
+      if (!proxyRes.ok) {
+        setSheetError(
+          proxyRes.errorCode === 'AUTH_REQUIRED'
+            ? lang === 'sl'
+              ? 'Google Preglednica ni javno berljiva. V Google Sheets kliknite Deli (Share) → "Vsakdo s povezavo (Ogledovalec)" ali Datoteka → Objavi v spletu (CSV).'
+              : 'Sheet is private. In Google Sheets click Share → "Anyone with the link (Viewer)" or File → Publish to web (CSV).'
+            : proxyRes.error ||
+                (lang === 'sl'
+                  ? 'Prenos iz Google Sheets ni uspel (preverite, da ima preglednica dostop "Vsakdo s povezavo" ali uporabite Copy-Paste iz celic).'
+                  : 'Could not fetch Google Sheet (ensure link sharing is "Anyone with link" or copy-paste cells directly).'),
+        );
+        return;
       }
-      const text = await res.text();
-      if (text.trim().startsWith('<!DOCTYPE') || text.includes('<html')) {
-        throw new Error('NOT_PUBLIC');
+      const text = proxyRes.text || '';
+      if (!text.trim()) {
+        setSheetError(
+          lang === 'sl'
+            ? 'Google Preglednica je prazna ali nima berljivih vrstic.'
+            : 'Google Sheet appears to be empty.',
+        );
+        return;
       }
       setRawText(text);
       setSheetSuccess(
         lang === 'sl'
           ? 'Podatki uspešno preneseni iz Google Sheets! Spodaj preverite predogled in morebitne duplikate.'
           : 'Loaded data from Google Sheets! Review preview and duplicate merge suggestions below.',
-      );
-    } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      setSheetError(
-        code === 'NOT_PUBLIC'
-          ? lang === 'sl'
-            ? 'Google Preglednica ni javno berljiva. V Google Sheets kliknite Deli (Share) → "Vsakdo s povezavo (Ogledovalec)" ali Datoteka → Objavi v spletu (CSV).'
-            : 'Sheet is private. In Google Sheets click Share → "Anyone with the link (Viewer)" or File → Publish to web (CSV).'
-          : lang === 'sl'
-            ? 'Prenos iz Google Sheets ni uspel (preverite, da ima preglednica dostop "Vsakdo s povezavo" ali uporabite Copy-Paste iz celic).'
-            : 'Could not fetch Google Sheet (ensure link sharing is "Anyone with link" or copy-paste cells directly).',
       );
     } finally {
       setFetchingSheet(false);

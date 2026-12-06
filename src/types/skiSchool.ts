@@ -96,6 +96,20 @@ export interface AuditEvent {
   synced: boolean;
 }
 
+export interface DailyGroupSubstitution {
+  id: string;
+  dateIso: string; // YYYY-MM-DD
+  projectId: string; // Project ID or 'ALL'
+  fromInstructorId: string;
+  fromInstructorName: string;
+  toInstructorId: string;
+  toInstructorName: string;
+  childIds: string[]; // Empty array means all children of fromInstructor in projectId on dateIso
+  reason: string;
+  createdAt: string;
+  createdBy: string;
+}
+
 export interface OfflineQueueItem {
   id: string;
   action:
@@ -107,6 +121,8 @@ export interface OfflineQueueItem {
     | 'update_zone'
     | 'upsert_child'
     | 'upsert_user'
+    | 'remove_user'
+    | 'swap_group_instructor'
     | 'import_children'
     | 'cash_payment'
     | 'upsert_project'
@@ -129,6 +145,7 @@ export interface SchoolConfig {
 export interface SkiSchoolDatabase {
   projects: SkiProject[];
   assignments: InstructorProjectAssignment[];
+  substitutions: DailyGroupSubstitution[];
   users: UserAccount[];
   children: ChildRecord[];
   history: AuditEvent[];

@@ -26,6 +26,7 @@ import { CashPaymentModal } from './components/CashPaymentModal';
 import { ChildDetailModal } from './components/ChildDetailModal';
 import { ChildProgressModal } from './components/ChildProgressModal';
 import { ChildScheduleModal } from './components/ChildScheduleModal';
+import { GroupSwapModal, type GroupSwapPayload } from './components/GroupSwapModal';
 import { HandoverModal } from './components/HandoverModal';
 import { ImportChildrenModal, type ImportSubmission } from './components/ImportChildrenModal';
 import { InstructorView } from './components/InstructorView';
@@ -45,6 +46,7 @@ import {
 import { PayrollView } from './components/PayrollView';
 import { ProjectManagementModal } from './components/ProjectManagementModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { RemoveInstructorModal } from './components/RemoveInstructorModal';
 import { SheetsAndApkHub } from './components/SheetsAndApkHub';
 import { SosModal } from './components/SosModal';
 import { TeamContactsModal } from './components/TeamContactsModal';
@@ -54,6 +56,7 @@ import {
   fetchFromGoogleSheets,
   formatSlovenianTimestamp,
   getTodayIsoDate,
+  initGoogleSheetsTabs,
   loadLocalDatabase,
   loadSavedSession,
   loadSchoolConfig,
@@ -65,6 +68,8 @@ import {
 import type {
   AuditEvent,
   ChildRecord,
+  DailyGroupSubstitution,
+  InstructorProjectAssignment,
   Language,
   OfflineQueueItem,
   ScheduleSlot,
@@ -78,6 +83,7 @@ import { formatBirthDate, formatDateDDMM } from './utils/dateFormat';
 import {
   checkBatchEligibility,
   checkChildInstructorEligibility,
+  checkGroupSwapEligibility,
   findInstructorLocationConflicts,
   formatConflictSummary,
 } from './utils/projectRules';
@@ -101,6 +107,11 @@ export default function App() {
   const [simulateOffline, setSimulateOffline] = useState(false);
   const isEffectivelyOnline = browserOnline && !simulateOffline;
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<{
+    tone: 'ok' | 'warning' | 'error';
+    message: string;
+    at: string;
+  } | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'offline' | 'error' } | null>(null);
 
   // Modals
@@ -114,6 +125,12 @@ export default function App() {
   const [showAddChildModal, setShowAddChildModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showAddInstructorModal, setShowAddInstructorModal] = useState(false);
+  const [groupSwapContext, setGroupSwapContext] = useState<{
+    instructor?: UserAccount;
+    dateIso?: string;
+    projectId?: string;
+  } | null>(null);
+  const [removeInstructorTarget, setRemoveInstructorTarget] = useState<UserAccount | null>(null);
   const [showAcceptChildModal, setShowAcceptChildModal] = useState(false);
   const [projectManagerInitialId, setProjectManagerInitialId] = useState<string | null>(null);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
@@ -149,36 +166,57 @@ export default function App() {
     : null;
 
   const syncWithCloud = useCallback(
-    async (silent = false) => {
+    async (silent = false, configOverride?: SchoolConfig) => {
       if (!isEffectivelyOnline || isSyncing) return;
+      const activeConfig = configOverride ?? config;
       setIsSyncing(true);
       try {
-        const pushRes = await pushQueueToGoogleSheets(config, db.queue);
+        const nowTs = formatSlovenianTimestamp();
+        const pushRes = await pushQueueToGoogleSheets(activeConfig, db.queue);
         if (!pushRes.ok) {
-          if (!silent) showToast(pushRes.error || 'Napaka sinhronizacije', 'error');
+          const errMsg = pushRes.error || 'Napaka sinhronizacije';
+          setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
+          if (!silent) showToast(errMsg, 'error');
           return;
         }
 
-        const nowTs = formatSlovenianTimestamp();
-
-        if (config.gasWebAppUrl.trim()) {
-          const pullRes = await fetchFromGoogleSheets(config);
+        if (activeConfig.gasWebAppUrl.trim()) {
+          const pullRes = await fetchFromGoogleSheets(activeConfig);
           if (pullRes.ok && pullRes.children && pullRes.users && pullRes.history) {
             setDb((prev) => ({
               ...prev,
               users: pullRes.users!.length > 0 ? pullRes.users! : prev.users,
               children: pullRes.children!.length > 0 ? pullRes.children! : prev.children,
-              history: pullRes.history!.length > 0 ? pullRes.history! : prev.history.map((h) => ({ ...h, synced: true })),
+              history:
+                pullRes.history!.length > 0
+                  ? pullRes.history!
+                  : pullRes.readOnlyMode
+                    ? prev.history
+                    : prev.history.map((h) => ({ ...h, synced: true })),
               projects: prev.projects,
               assignments: prev.assignments,
-              queue: [],
+              substitutions: prev.substitutions,
+              queue: pushRes.skippedReadOnly || pullRes.readOnlyMode ? prev.queue : [],
               lastSyncedAt: nowTs,
             }));
-            if (!silent) showToast(t.syncedSuccessToast, 'ok');
+
+            if (pullRes.readOnlyMode && pullRes.warning) {
+              setSyncStatus({ tone: 'warning', message: pullRes.warning, at: nowTs });
+              if (!silent) showToast(pullRes.warning, 'offline');
+            } else {
+              const okMsg =
+                lang === 'sl'
+                  ? `Povezava uspešna (${pullRes.children.length} otrok, ${pullRes.users.length} uporabnikov).`
+                  : `Sync successful (${pullRes.children.length} children, ${pullRes.users.length} users).`;
+              setSyncStatus({ tone: 'ok', message: okMsg, at: nowTs });
+              if (!silent) showToast(t.syncedSuccessToast, 'ok');
+            }
             return;
           }
-          if (!silent && pullRes.error) {
-            showToast(pullRes.error, 'error');
+          const errMsg = pullRes.error || 'Sinhronizacija z Google Sheets ni uspela.';
+          setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
+          if (!silent) {
+            showToast(errMsg, 'error');
           }
         } else {
           // Local offline-first mode: flush queue cleanly
@@ -188,13 +226,21 @@ export default function App() {
             queue: [],
             lastSyncedAt: nowTs,
           }));
+          setSyncStatus({
+            tone: 'ok',
+            message:
+              lang === 'sl'
+                ? 'Lokalna čakalna vrsta je shranjena (demo/offline način).'
+                : 'Local queue flushed (local offline-first mode).',
+            at: nowTs,
+          });
           if (!silent) showToast(t.syncedSuccessToast, 'ok');
         }
       } finally {
         setIsSyncing(false);
       }
     },
-    [config, db.queue, isEffectivelyOnline, isSyncing, showToast, t.syncedSuccessToast],
+    [config, db.queue, isEffectivelyOnline, isSyncing, lang, showToast, t.syncedSuccessToast],
   );
 
   // Auto-flush offline queue when connection is restored
@@ -1029,9 +1075,506 @@ export default function App() {
     );
   };
 
-  const handleSaveConfig = (next: SchoolConfig) => {
+  const handleRemoveInstructor = (
+    instructor: UserAccount,
+    transferToInstructorId: string | null,
+  ) => {
+    if (!activeUserRecord) return;
+    const transferTarget = transferToInstructorId
+      ? db.users.find((u) => u.id === transferToInstructorId && u.active) || null
+      : null;
+    setRemoveInstructorTarget(null);
+
+    enqueueAndSync(
+      (prev, eventId, ts) => {
+        const affectedChildren = prev.children.filter(
+          (c) => c.currentInstructorId === instructor.id,
+        );
+
+        // Optionally merge outgoing instructor's project dates into replacement instructor (conflict-free)
+        let nextAssignments: InstructorProjectAssignment[] = prev.assignments.filter(
+          (a) => a.instructorId !== instructor.id,
+        );
+
+        if (transferTarget) {
+          const outgoingAssignments = prev.assignments.filter(
+            (a) => a.instructorId === instructor.id && a.dates.length > 0,
+          );
+          for (const outAsg of outgoingAssignments) {
+            const proj = prev.projects.find((p) => p.id === outAsg.projectId);
+            if (!proj) continue;
+            const conflicts = findInstructorLocationConflicts(
+              transferTarget.id,
+              proj,
+              outAsg.dates,
+              nextAssignments,
+              prev.projects,
+            );
+            const conflictDates = new Set(conflicts.map((c) => c.date));
+            const safeDates = outAsg.dates.filter((d) => !conflictDates.has(d));
+            if (safeDates.length === 0) continue;
+
+            const existingTargetAsg = nextAssignments.find(
+              (a) => a.instructorId === transferTarget.id && a.projectId === proj.id,
+            );
+            if (existingTargetAsg) {
+              nextAssignments = nextAssignments.map((a) =>
+                a.id === existingTargetAsg.id
+                  ? { ...a, dates: [...new Set([...a.dates, ...safeDates])].sort() }
+                  : a,
+              );
+            } else {
+              nextAssignments = [
+                ...nextAssignments,
+                {
+                  id: `ASN-${transferTarget.id}-${proj.id}`,
+                  instructorId: transferTarget.id,
+                  projectId: proj.id,
+                  location: proj.location,
+                  dates: [...new Set(safeDates)].sort(),
+                },
+              ];
+            }
+          }
+        }
+
+        const nextChildren = prev.children.map((c) => {
+          if (c.currentInstructorId !== instructor.id) return c;
+          if (transferTarget) {
+            return {
+              ...c,
+              currentInstructorId: transferTarget.id,
+              currentInstructorName: transferTarget.fullName,
+              groupName: transferTarget.groupName || c.groupName,
+              slopeLocation: transferTarget.currentSlope,
+              lastUpdated: ts,
+            };
+          }
+          return {
+            ...c,
+            currentInstructorId: '',
+            currentInstructorName: '',
+            groupName: lang === 'sl' ? 'Čaka razporeditev' : 'Awaiting assignment',
+            lastUpdated: ts,
+          };
+        });
+
+        const auditEvents: AuditEvent[] = [
+          {
+            id: eventId,
+            timestamp: ts,
+            childId: '',
+            childName: instructor.fullName,
+            fromInstructor: instructor.fullName,
+            toInstructor: transferTarget ? transferTarget.fullName : 'Nerazporejeno',
+            triggeredBy: activeUserRecord.fullName,
+            note: transferTarget
+              ? `Učitelj odstranjen; ${affectedChildren.length} otrok prenesenih k ${transferTarget.fullName}`
+              : `Učitelj odstranjen; ${affectedChildren.length} otrok premaknjenih med nerazporejene`,
+            eventType: 'POSODOBITEV',
+            synced: false,
+          },
+          ...affectedChildren.map((c, idx) => ({
+            id: `${eventId}_rm_${idx}`,
+            timestamp: ts,
+            childId: c.id,
+            childName: c.fullName,
+            fromInstructor: instructor.fullName,
+            toInstructor: transferTarget ? transferTarget.fullName : 'Nerazporejeno',
+            triggeredBy: activeUserRecord.fullName,
+            note: transferTarget
+              ? `Prenos ob odstranitvi učitelja (${instructor.fullName})`
+              : `Premik v nerazporejene ob odstranitvi učitelja (${instructor.fullName})`,
+            eventType: 'PREDAJA' as const,
+            synced: false,
+          })),
+        ];
+
+        return {
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === instructor.id ? { ...u, active: false } : u,
+          ),
+          assignments: nextAssignments,
+          substitutions: prev.substitutions.filter(
+            (s) => s.fromInstructorId !== instructor.id && s.toInstructorId !== instructor.id,
+          ),
+          children: nextChildren,
+          history: [...auditEvents, ...prev.history],
+        };
+      },
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'remove_user',
+        createdAt: ts,
+        summarySl: `Odstranjen učitelj: ${instructor.fullName}`,
+        summaryEn: `Removed instructor: ${instructor.fullName}`,
+        payload: {
+          instructorId: instructor.id,
+          instructorName: instructor.fullName,
+          transferToInstructorId: transferTarget?.id || null,
+          timestamp: ts,
+        },
+      }),
+      transferTarget
+        ? lang === 'sl'
+          ? `Učitelj ${instructor.fullName} odstranjen, otroci preneseni k ${transferTarget.fullName}.`
+          : `Instructor ${instructor.fullName} removed; students transferred to ${transferTarget.fullName}.`
+        : lang === 'sl'
+          ? `Učitelj ${instructor.fullName} je odstranjen.`
+          : `Instructor ${instructor.fullName} removed.`,
+    );
+  };
+
+  const handleConfirmGroupSwap = (payload: GroupSwapPayload) => {
+    if (!activeUserRecord) return;
+    const project = db.projects.find((p) => p.id === payload.projectId) || null;
+    const eligibility = checkGroupSwapEligibility(
+      payload.toInstructor,
+      project,
+      payload.targetDates,
+      db.assignments,
+      db.projects,
+    );
+    if (!eligibility.allowed) {
+      showToast(lang === 'sl' ? eligibility.labelSl : eligibility.labelEn, 'error');
+      return;
+    }
+
+    setGroupSwapContext(null);
+
+    enqueueAndSync(
+      (prev, eventId, ts) => {
+        // Helper: move `datesToMove` in assignments from fromInstructor to toInstructor for `project`
+        let nextAssignments = [...prev.assignments];
+        if (project && payload.targetDates.length > 0) {
+          const moveSet = new Set(payload.targetDates);
+          nextAssignments = nextAssignments
+            .map((a) => {
+              if (a.instructorId === payload.fromInstructor.id && a.projectId === project.id) {
+                return { ...a, dates: a.dates.filter((d) => !moveSet.has(d)) };
+              }
+              return a;
+            })
+            .filter((a) => a.dates.length > 0);
+
+          const targetAsg = nextAssignments.find(
+            (a) => a.instructorId === payload.toInstructor.id && a.projectId === project.id,
+          );
+          if (targetAsg) {
+            nextAssignments = nextAssignments.map((a) =>
+              a.id === targetAsg.id
+                ? { ...a, dates: [...new Set([...a.dates, ...payload.targetDates])].sort() }
+                : a,
+            );
+          } else {
+            nextAssignments.push({
+              id: `ASN-${payload.toInstructor.id}-${project.id}`,
+              instructorId: payload.toInstructor.id,
+              projectId: project.id,
+              location: project.location,
+              dates: [...new Set(payload.targetDates)].sort(),
+            });
+          }
+        }
+
+        const affectedIdSet = new Set(payload.affectedChildIds);
+        const affectedChildren = prev.children.filter((c) => affectedIdSet.has(c.id));
+
+        if (payload.mode === 'FULL_COURSE') {
+          const nextChildren = prev.children.map((c) =>
+            affectedIdSet.has(c.id)
+              ? {
+                  ...c,
+                  currentInstructorId: payload.toInstructor.id,
+                  currentInstructorName: payload.toInstructor.fullName,
+                  groupName: payload.toInstructor.groupName || c.groupName,
+                  slopeLocation: payload.toInstructor.currentSlope,
+                  lastUpdated: ts,
+                }
+              : c,
+          );
+
+          const nextSubstitutions = prev.substitutions.filter(
+            (s) =>
+              !(
+                s.fromInstructorId === payload.fromInstructor.id &&
+                (payload.projectId === 'ALL' || s.projectId === payload.projectId)
+              ),
+          );
+
+          const auditEvents: AuditEvent[] =
+            affectedChildren.length > 0
+              ? affectedChildren.map((c, idx) => ({
+                  id: idx === 0 ? eventId : `${eventId}_fc_${idx}`,
+                  timestamp: ts,
+                  childId: c.id,
+                  childName: c.fullName,
+                  fromInstructor: payload.fromInstructor.fullName,
+                  toInstructor: payload.toInstructor.fullName,
+                  triggeredBy: activeUserRecord.fullName,
+                  note: `Menjava učitelja za celoten tečaj (${payload.reason})`,
+                  eventType: 'PREDAJA',
+                  synced: false,
+                }))
+              : [
+                  {
+                    id: eventId,
+                    timestamp: ts,
+                    childId: '',
+                    childName: payload.fromInstructor.groupName || payload.fromInstructor.fullName,
+                    fromInstructor: payload.fromInstructor.fullName,
+                    toInstructor: payload.toInstructor.fullName,
+                    triggeredBy: activeUserRecord.fullName,
+                    note: `Menjava učitelja za celoten tečaj (${payload.reason})`,
+                    eventType: 'PREDAJA',
+                    synced: false,
+                  },
+                ];
+
+          return {
+            ...prev,
+            assignments: nextAssignments,
+            substitutions: nextSubstitutions,
+            children: nextChildren,
+            history: [...auditEvents, ...prev.history],
+          };
+        }
+
+        // SINGLE_DAY mode: keep permanent children ownership intact; store daily substitution
+        const newSub: DailyGroupSubstitution = {
+          id: `SUB-${Date.now().toString(36)}`,
+          dateIso: payload.dateIso,
+          projectId: payload.projectId,
+          fromInstructorId: payload.fromInstructor.id,
+          fromInstructorName: payload.fromInstructor.fullName,
+          toInstructorId: payload.toInstructor.id,
+          toInstructorName: payload.toInstructor.fullName,
+          childIds: [],
+          reason: payload.reason,
+          createdAt: ts,
+          createdBy: activeUserRecord.fullName,
+        };
+
+        const filteredSubs = prev.substitutions.filter(
+          (s) =>
+            !(
+              s.dateIso === payload.dateIso &&
+              s.fromInstructorId === payload.fromInstructor.id &&
+              s.projectId === payload.projectId
+            ),
+        );
+
+        const dateLabel = formatDateDDMM(payload.dateIso);
+        const auditEvents: AuditEvent[] =
+          affectedChildren.length > 0
+            ? affectedChildren.map((c, idx) => ({
+                id: idx === 0 ? eventId : `${eventId}_sd_${idx}`,
+                timestamp: ts,
+                childId: c.id,
+                childName: c.fullName,
+                fromInstructor: payload.fromInstructor.fullName,
+                toInstructor: payload.toInstructor.fullName,
+                triggeredBy: activeUserRecord.fullName,
+                note: `Dnevno nadomeščanje ${dateLabel} (${payload.reason})`,
+                eventType: 'PREDAJA',
+                synced: false,
+              }))
+            : [
+                {
+                  id: eventId,
+                  timestamp: ts,
+                  childId: '',
+                  childName: payload.fromInstructor.groupName || payload.fromInstructor.fullName,
+                  fromInstructor: payload.fromInstructor.fullName,
+                  toInstructor: payload.toInstructor.fullName,
+                  triggeredBy: activeUserRecord.fullName,
+                  note: `Dnevno nadomeščanje ${dateLabel} (${payload.reason})`,
+                  eventType: 'PREDAJA',
+                  synced: false,
+                },
+              ];
+
+        return {
+          ...prev,
+          assignments: nextAssignments,
+          substitutions: [newSub, ...filteredSubs],
+          history: [...auditEvents, ...prev.history],
+        };
+      },
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'swap_group_instructor',
+        createdAt: ts,
+        summarySl:
+          payload.mode === 'SINGLE_DAY'
+            ? `Nadomeščanje ${formatDateDDMM(payload.dateIso)}: ${payload.fromInstructor.fullName} → ${payload.toInstructor.fullName}`
+            : `Menjava tečaja: ${payload.fromInstructor.fullName} → ${payload.toInstructor.fullName}`,
+        summaryEn:
+          payload.mode === 'SINGLE_DAY'
+            ? `Cover ${formatDateDDMM(payload.dateIso)}: ${payload.fromInstructor.fullName} → ${payload.toInstructor.fullName}`
+            : `Course swap: ${payload.fromInstructor.fullName} → ${payload.toInstructor.fullName}`,
+        payload: {
+          mode: payload.mode,
+          fromInstructorId: payload.fromInstructor.id,
+          toInstructorId: payload.toInstructor.id,
+          projectId: payload.projectId,
+          dateIso: payload.dateIso,
+          reason: payload.reason,
+          timestamp: ts,
+        },
+      }),
+      payload.mode === 'SINGLE_DAY'
+        ? lang === 'sl'
+          ? `Nadomeščanje za ${formatDateDDMM(payload.dateIso)}: ${payload.toInstructor.fullName} prevzema skupino od ${payload.fromInstructor.fullName}.`
+          : `Single-day cover on ${formatDateDDMM(payload.dateIso)}: ${payload.toInstructor.fullName} covers for ${payload.fromInstructor.fullName}.`
+        : lang === 'sl'
+          ? `Celotna skupina prenesena: ${payload.fromInstructor.fullName} → ${payload.toInstructor.fullName}.`
+          : `Full course swapped: ${payload.fromInstructor.fullName} → ${payload.toInstructor.fullName}.`,
+    );
+  };
+
+  const handleCancelSubstitution = (subId: string) => {
+    if (!activeUserRecord) return;
+    const sub = db.substitutions.find((s) => s.id === subId);
+    if (!sub) return;
+
+    enqueueAndSync(
+      (prev, eventId, ts) => {
+        let nextAssignments = [...prev.assignments];
+        const proj = prev.projects.find((p) => p.id === sub.projectId);
+
+        if (proj) {
+          // Restore dateIso back to original instructor if conflict-free
+          const conflicts = findInstructorLocationConflicts(
+            sub.fromInstructorId,
+            proj,
+            [sub.dateIso],
+            nextAssignments,
+            prev.projects,
+          );
+          if (conflicts.length === 0) {
+            const origAsg = nextAssignments.find(
+              (a) => a.instructorId === sub.fromInstructorId && a.projectId === proj.id,
+            );
+            if (origAsg) {
+              nextAssignments = nextAssignments.map((a) =>
+                a.id === origAsg.id
+                  ? { ...a, dates: [...new Set([...a.dates, sub.dateIso])].sort() }
+                  : a,
+              );
+            } else {
+              nextAssignments.push({
+                id: `ASN-${sub.fromInstructorId}-${proj.id}`,
+                instructorId: sub.fromInstructorId,
+                projectId: proj.id,
+                location: proj.location,
+                dates: [sub.dateIso],
+              });
+            }
+          }
+
+          // Remove dateIso from covering instructor only if they don't have their own permanent children in that project on that day
+          const coverHasOwnKids = prev.children.some(
+            (c) =>
+              c.currentInstructorId === sub.toInstructorId &&
+              c.projectId === proj.id &&
+              c.startDate <= sub.dateIso &&
+              sub.dateIso <= c.endDate,
+          );
+          if (!coverHasOwnKids) {
+            nextAssignments = nextAssignments
+              .map((a) =>
+                a.instructorId === sub.toInstructorId && a.projectId === proj.id
+                  ? { ...a, dates: a.dates.filter((d) => d !== sub.dateIso) }
+                  : a,
+              )
+              .filter((a) => a.dates.length > 0);
+          }
+        }
+
+        const audit: AuditEvent = {
+          id: eventId,
+          timestamp: ts,
+          childId: '',
+          childName: sub.fromInstructorName,
+          fromInstructor: sub.toInstructorName,
+          toInstructor: sub.fromInstructorName,
+          triggeredBy: activeUserRecord.fullName,
+          note: `Preklicano dnevno nadomeščanje ${formatDateDDMM(sub.dateIso)} (${sub.reason})`,
+          eventType: 'POSODOBITEV',
+          synced: false,
+        };
+
+        return {
+          ...prev,
+          assignments: nextAssignments,
+          substitutions: prev.substitutions.filter((s) => s.id !== subId),
+          history: [audit, ...prev.history],
+        };
+      },
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'swap_group_instructor',
+        createdAt: ts,
+        summarySl: `Preklicano nadomeščanje ${formatDateDDMM(sub.dateIso)}: ${sub.fromInstructorName}`,
+        summaryEn: `Reverted cover ${formatDateDDMM(sub.dateIso)}: ${sub.fromInstructorName}`,
+        payload: { cancelSubId: subId, timestamp: ts },
+      }),
+      lang === 'sl'
+        ? `Nadomeščanje za ${formatDateDDMM(sub.dateIso)} je preklicano.`
+        : `Daily substitution for ${formatDateDDMM(sub.dateIso)} reverted.`,
+    );
+  };
+
+  const handleSaveAndTestConfig = (next: SchoolConfig) => {
     setConfig(next);
     saveSchoolConfig(next);
+    if (!isEffectivelyOnline) {
+      const msg =
+        lang === 'sl'
+          ? 'Nastavitve shranjene. Za preizkus povezave izklopite offline način.'
+          : 'Settings saved. Disable offline mode to test connection.';
+      setSyncStatus({ tone: 'warning', message: msg, at: formatSlovenianTimestamp() });
+      showToast(msg, 'offline');
+      return;
+    }
+    void syncWithCloud(false, next);
+  };
+
+  const handleInitSheetTabs = async (next: SchoolConfig) => {
+    setConfig(next);
+    saveSchoolConfig(next);
+    if (!isEffectivelyOnline) {
+      const msg =
+        lang === 'sl'
+          ? 'Naprava je brez povezave. Izklopite offline način za ustvarjanje zavihkov.'
+          : 'Device is offline. Go online to initialize sheet tabs.';
+      setSyncStatus({ tone: 'error', message: msg, at: formatSlovenianTimestamp() });
+      showToast(msg, 'error');
+      return;
+    }
+    setIsSyncing(true);
+    try {
+      const res = await initGoogleSheetsTabs(next);
+      const nowTs = formatSlovenianTimestamp();
+      if (res.ok) {
+        const msg =
+          res.message ||
+          (lang === 'sl'
+            ? 'Vsi 4 zavihki Google Preglednice so pripravljeni.'
+            : 'All 4 Google Sheet tabs are initialized.');
+        setSyncStatus({ tone: 'ok', message: msg, at: nowTs });
+        showToast(msg, 'ok');
+      } else {
+        const errMsg =
+          res.error || (lang === 'sl' ? 'Inicializacija ni uspela.' : 'Initialization failed.');
+        setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
+        showToast(errMsg, 'error');
+      }
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   const handleBulkCheckIn = useCallback(
@@ -1353,6 +1896,7 @@ export default function App() {
       onImportSheets: () => setShowImportModal(true),
       onOpenProjects: () => setProjectManagerInitialId('ALL'),
       onAddInstructor: () => setShowAddInstructorModal(true),
+      onOpenGroupSwap: () => setGroupSwapContext({ dateIso: todayIso }),
       onOpenCoverage: () => jumpManager({ tab: 'coverage' }),
       onOpenEquipmentPayments: (focus) =>
         jumpManager({ tab: 'operations', operationsSubTab: focus || 'payments' }),
@@ -1636,6 +2180,7 @@ export default function App() {
               childrenList={db.children}
               projects={db.projects}
               assignments={db.assignments}
+              substitutions={db.substitutions}
               lang={lang}
               onChangeSlope={handleChangeSlope}
               onChangeGroupLevel={handleChangeGroupLevel}
@@ -1659,6 +2204,7 @@ export default function App() {
               childrenList={db.children}
               projects={db.projects}
               assignments={db.assignments}
+              substitutions={db.substitutions}
               alertCount={activeAlertCount}
               externalNav={managerExtNav}
               lang={lang}
@@ -1677,6 +2223,15 @@ export default function App() {
               onOpenAddChild={() => setShowAddChildModal(true)}
               onOpenImportChildren={() => setShowImportModal(true)}
               onOpenAddInstructor={() => setShowAddInstructorModal(true)}
+              onOpenGroupSwap={(instructor, opts) =>
+                setGroupSwapContext({
+                  instructor,
+                  dateIso: opts?.dateIso,
+                  projectId: opts?.projectId,
+                })
+              }
+              onOpenRemoveInstructor={(instructor) => setRemoveInstructorTarget(instructor)}
+              onCancelSubstitution={handleCancelSubstitution}
               onOpenProjectManager={(pid) => setProjectManagerInitialId(pid || 'ALL')}
               onOpenShortcuts={() => setShowShortcutsModal(true)}
               onOpenNotifications={() => setShowNotificationsModal(true)}
@@ -1689,10 +2244,20 @@ export default function App() {
               childrenList={
                 isManager
                   ? db.children
-                  : db.children.filter((c) => c.currentInstructorId === activeUserRecord.id)
+                  : db.children.filter(
+                      (c) =>
+                        c.currentInstructorId === activeUserRecord.id ||
+                        db.substitutions.some(
+                          (s) =>
+                            s.toInstructorId === activeUserRecord.id &&
+                            s.fromInstructorId === c.currentInstructorId &&
+                            (s.projectId === 'ALL' || s.projectId === c.projectId),
+                        ),
+                    )
               }
               projects={db.projects}
               users={db.users}
+              substitutions={db.substitutions}
               lang={lang}
               canEdit={isManager}
               onEditSchedule={(child) => setScheduleTarget(child)}
@@ -1706,6 +2271,7 @@ export default function App() {
               childrenList={db.children}
               projects={db.projects}
               assignments={db.assignments}
+              substitutions={db.substitutions}
               history={db.history}
               lang={lang}
               onUpdateHourlyRate={handleUpdateHourlyRate}
@@ -1732,8 +2298,10 @@ export default function App() {
               isSyncing={isSyncing}
               isEffectivelyOnline={isEffectivelyOnline}
               lastSyncedAt={db.lastSyncedAt}
+              syncStatus={syncStatus}
               lang={lang}
-              onSaveConfig={handleSaveConfig}
+              onSaveAndTestConfig={handleSaveAndTestConfig}
+              onInitSheetTabs={handleInitSheetTabs}
               onSyncNow={() => syncWithCloud(false)}
             />
           )}
@@ -1918,6 +2486,35 @@ export default function App() {
           lang={lang}
           onClose={() => setShowAddInstructorModal(false)}
           onSave={handleAddInstructor}
+        />
+      )}
+
+      {groupSwapContext && isManager && (
+        <GroupSwapModal
+          initialInstructor={groupSwapContext.instructor}
+          initialProjectId={groupSwapContext.projectId}
+          initialDateIso={groupSwapContext.dateIso}
+          todayIso={todayIso}
+          instructors={db.users}
+          childrenList={db.children}
+          projects={db.projects}
+          assignments={db.assignments}
+          lang={lang}
+          onClose={() => setGroupSwapContext(null)}
+          onConfirmSwap={handleConfirmGroupSwap}
+        />
+      )}
+
+      {removeInstructorTarget && isManager && (
+        <RemoveInstructorModal
+          instructor={removeInstructorTarget}
+          instructors={db.users}
+          childrenList={db.children}
+          projects={db.projects}
+          assignments={db.assignments}
+          lang={lang}
+          onClose={() => setRemoveInstructorTarget(null)}
+          onConfirmRemove={handleRemoveInstructor}
         />
       )}
 

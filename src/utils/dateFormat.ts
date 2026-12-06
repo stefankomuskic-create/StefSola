@@ -1,4 +1,4 @@
-import type { ChildRecord, UserAccount } from '../types/skiSchool';
+import type { ChildRecord, DailyGroupSubstitution, UserAccount } from '../types/skiSchool';
 
 const MONTHS_SL_SHORT = [
   'jan',
@@ -273,11 +273,23 @@ export function computeInstructorPayroll(
   childrenList: ChildRecord[],
   startIso: string,
   endIso: string,
+  substitutions: DailyGroupSubstitution[] = [],
 ): InstructorPayrollSummary[] {
   const periodDates = enumerateDatesInRange(startIso, endIso);
 
+  const resolveEffectiveInstructorId = (child: ChildRecord, dateIso: string): string => {
+    if (!child.currentInstructorId) return '';
+    const sub = substitutions.find(
+      (s) =>
+        s.dateIso === dateIso &&
+        s.fromInstructorId === child.currentInstructorId &&
+        (s.projectId === 'ALL' || s.projectId === child.projectId) &&
+        (s.childIds.length === 0 || s.childIds.includes(child.id)),
+    );
+    return sub ? sub.toInstructorId : child.currentInstructorId;
+  };
+
   return instructors.map((instructor) => {
-    const assigned = childrenList.filter((c) => c.currentInstructorId === instructor.id);
     const days: InstructorDayTeaching[] = [];
     const uniqueStudentIds = new Set<string>();
     let totalMinutes = 0;
@@ -285,8 +297,11 @@ export function computeInstructorPayroll(
     let studentDays = 0;
 
     for (const dateIso of periodDates) {
-      const activeToday = assigned.filter(
-        (c) => c.startDate <= dateIso && dateIso <= c.endDate,
+      const activeToday = childrenList.filter(
+        (c) =>
+          c.startDate <= dateIso &&
+          dateIso <= c.endDate &&
+          resolveEffectiveInstructorId(c, dateIso) === instructor.id,
       );
       if (activeToday.length === 0) continue;
 

@@ -19,6 +19,7 @@ import { SKILL_LEVELS, translateScheduleSlot, translateSkillLevel } from '../dat
 import { getTodayIsoDate } from '../services/offlineStore';
 import type {
   ChildRecord,
+  DailyGroupSubstitution,
   Language,
   ScheduleSlot,
   SkillLevel,
@@ -26,11 +27,13 @@ import type {
   UserAccount,
 } from '../types/skiSchool';
 import { formatBirthDate, formatDateDDMM, formatDateRangeDDMM } from '../utils/dateFormat';
+import { getEffectiveInstructorForChildOnDate } from '../utils/projectRules';
 
 interface CalendarViewProps {
   childrenList: ChildRecord[];
   projects: SkiProject[];
   users: UserAccount[];
+  substitutions: DailyGroupSubstitution[];
   lang: Language;
   canEdit: boolean;
   onEditSchedule: (child: ChildRecord) => void;
@@ -63,6 +66,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   childrenList,
   projects,
   users,
+  substitutions,
   lang,
   canEdit,
   onEditSchedule,
@@ -96,19 +100,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return Array.from(set).sort();
   }, [projects]);
 
-  // Base children matching all non-date calendar filters (drives BOTH calendar cell counts and daily list!)
-  const filteredPool = useMemo(() => {
+  // Non-instructor base filters (instructor filter is evaluated per-day when substitutions exist)
+  const baseNonInstructorPool = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return childrenList.filter((c) => {
       if (projectFilter !== 'ALL' && c.projectId !== projectFilter) return false;
       if (locationFilter !== 'ALL') {
         const proj = projectMap.get(c.projectId);
         if (proj?.location !== locationFilter) return false;
-      }
-      if (instructorFilter === 'UNASSIGNED') {
-        if (c.currentInstructorId) return false;
-      } else if (instructorFilter !== 'ALL') {
-        if (c.currentInstructorId !== instructorFilter) return false;
       }
       if (levelFilter !== 'ALL' && c.skillLevel !== levelFilter) return false;
 
@@ -136,12 +135,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     childrenList,
     projectFilter,
     locationFilter,
-    instructorFilter,
     levelFilter,
     specialFilter,
     searchQuery,
     projectMap,
   ]);
+
+  const matchesInstructorOnDate = (child: ChildRecord, isoDate?: string): boolean => {
+    if (instructorFilter === 'ALL') return true;
+    const effId = isoDate
+      ? getEffectiveInstructorForChildOnDate(child, isoDate, substitutions).instructorId
+      : child.currentInstructorId;
+    if (instructorFilter === 'UNASSIGNED') return !effId;
+    return effId === instructorFilter;
+  };
+
+  // Base children matching all non-date calendar filters (used for "All filtered" roster view)
+  const filteredPool = useMemo(() => {
+    return baseNonInstructorPool.filter((c) => matchesInstructorOnDate(c));
+  }, [baseNonInstructorPool, instructorFilter, substitutions]);
 
   const hasFilters =
     projectFilter !== 'ALL' ||
@@ -187,10 +199,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   };
 
   const dayChildren = useMemo(() => {
-    return filteredPool
-      .filter((c) => isChildScheduledOnDate(c, selectedDate))
+    return baseNonInstructorPool
+      .filter((c) => isChildScheduledOnDate(c, selectedDate) && matchesInstructorOnDate(c, selectedDate))
       .sort((a, b) => a.startTime.localeCompare(b.startTime));
-  }, [filteredPool, selectedDate]);
+  }, [baseNonInstructorPool, selectedDate, instructorFilter, substitutions]);
 
   const displayedChildren = useMemo(() => {
     const base = showAllRoster ? filteredPool : dayChildren;
@@ -425,7 +437,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <div className="grid grid-cols-7 gap-1">
             {calendarDays.map((iso, idx) => {
               if (!iso) return <div key={`empty-${idx}`} className="h-12" />;
-              const count = filteredPool.filter((c) => isChildScheduledOnDate(c, iso)).length;
+              const count = baseNonInstructorPool.filter(
+                (c) => isChildScheduledOnDate(c, iso) && matchesInstructorOnDate(c, iso),
+              ).length;
               const isSelected = iso === selectedDate && !showAllRoster;
               const isToday = iso === todayIso;
               const dayNum = Number(iso.slice(8, 10));
@@ -534,6 +548,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <div className="divide-y divide-slate-100">
                 {displayedChildren.map((child) => {
                   const proj = projectMap.get(child.projectId);
+                  const eff = !showAllRoster
+                    ? getEffectiveInstructorForChildOnDate(child, selectedDate, substitutions)
+                    : {
+                        instructorId: child.currentInstructorId,
+                        instructorName: child.currentInstructorName,
+                        substitution: null,
+                      };
                   return (
                     <div
                       key={child.id}
@@ -566,9 +587,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             {formatDateRangeDDMM(child.startDate, child.endDate)}
                           </span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className={child.currentInstructorId ? '' : 'font-bold text-[#EA580C]'}>
-                            {child.currentInstructorName ||
-                              (lang === 'sl' ? 'Nerazporejeno' : 'Unassigned')}
+                          <span
+                            className={
+                              eff.substitution
+                                ? 'font-extrabold text-amber-800'
+                                : eff.instructorId
+                                  ? ''
+                                  : 'font-bold text-[#EA580C]'
+                            }
+                          >
+                            {eff.substitution
+                              ? lang === 'sl'
+                                ? `${eff.instructorName} (nadomešča ${eff.substitution.fromInstructorName})`
+                                : `${eff.instructorName} (covering ${eff.substitution.fromInstructorName})`
+                              : eff.instructorName ||
+                                (lang === 'sl' ? 'Nerazporejeno' : 'Unassigned')}
                           </span>
                           {proj && (
                             <>

@@ -1,5 +1,6 @@
 import type {
   ChildRecord,
+  DailyGroupSubstitution,
   InstructorProjectAssignment,
   Language,
   SkiProject,
@@ -232,4 +233,135 @@ export function formatConflictSummary(
   return lang === 'sl'
     ? `Konflikt lokacije na dni: ${items.join(', ')}. Učitelj ne more delati na dveh lokacijah hkrati.`
     : `Location conflict on: ${items.join(', ')}. Instructors cannot work at two locations at the same time.`;
+}
+
+export interface EffectiveChildInstructor {
+  instructorId: string;
+  instructorName: string;
+  substitution: DailyGroupSubstitution | null;
+}
+
+/**
+ * Resolves who is actually teaching `child` on `dateIso`, accounting for any active
+ * single-day substitution (e.g., sick leave cover) without mutating the permanent roster.
+ */
+export function getEffectiveInstructorForChildOnDate(
+  child: ChildRecord,
+  dateIso: string,
+  substitutions: DailyGroupSubstitution[],
+): EffectiveChildInstructor {
+  if (!child.currentInstructorId || !dateIso || substitutions.length === 0) {
+    return {
+      instructorId: child.currentInstructorId,
+      instructorName: child.currentInstructorName,
+      substitution: null,
+    };
+  }
+
+  const match = substitutions.find(
+    (sub) =>
+      sub.dateIso === dateIso &&
+      sub.fromInstructorId === child.currentInstructorId &&
+      (sub.projectId === 'ALL' || sub.projectId === child.projectId) &&
+      (sub.childIds.length === 0 || sub.childIds.includes(child.id)),
+  );
+
+  if (!match) {
+    return {
+      instructorId: child.currentInstructorId,
+      instructorName: child.currentInstructorName,
+      substitution: null,
+    };
+  }
+
+  return {
+    instructorId: match.toInstructorId,
+    instructorName: match.toInstructorName,
+    substitution: match,
+  };
+}
+
+export interface GroupSwapEligibility {
+  allowed: boolean;
+  status: 'SAME_LOCATION' | 'FREE' | 'CONFLICT';
+  conflicts: DateLocationConflict[];
+  labelSl: string;
+  labelEn: string;
+}
+
+/**
+ * Checks whether `targetInstructor` can substitute/take over a group in `targetProject`
+ * on `targetDates`. Blocks strictly if the target instructor is assigned to a different
+ * location on any of `targetDates`. Allows both instructors already on the same location
+ * and instructors who are free on those dates (dates will be automatically added).
+ */
+export function checkGroupSwapEligibility(
+  targetInstructor: UserAccount,
+  targetProject: SkiProject | null,
+  targetDates: string[],
+  assignments: InstructorProjectAssignment[],
+  projects: SkiProject[],
+): GroupSwapEligibility {
+  if (!targetProject || targetDates.length === 0) {
+    return {
+      allowed: true,
+      status: 'FREE',
+      conflicts: [],
+      labelSl: 'Razpoložljiv učitelj',
+      labelEn: 'Available instructor',
+    };
+  }
+
+  const conflicts = findInstructorLocationConflicts(
+    targetInstructor.id,
+    targetProject,
+    targetDates,
+    assignments,
+    projects,
+  );
+
+  if (conflicts.length > 0) {
+    const conflictSummary = conflicts
+      .slice(0, 3)
+      .map((c) => `${formatDateDDMM(c.date)} (${c.location})`)
+      .join(', ');
+    const more = conflicts.length > 3 ? ` +${conflicts.length - 3}` : '';
+    return {
+      allowed: false,
+      status: 'CONFLICT',
+      conflicts,
+      labelSl: `Zaseden na drugi lokaciji: ${conflictSummary}${more}`,
+      labelEn: `Booked at another location: ${conflictSummary}${more}`,
+    };
+  }
+
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const dateSet = new Set(targetDates);
+  const onSameLocation = assignments.some((a) => {
+    if (a.instructorId !== targetInstructor.id) return false;
+    const p = projectMap.get(a.projectId);
+    const loc = (p?.location || a.location || '').trim().toLowerCase();
+    const isSame =
+      a.projectId === targetProject.id ||
+      loc === targetProject.location.trim().toLowerCase();
+    return isSame && a.dates.some((d) => dateSet.has(d));
+  });
+
+  if (onSameLocation) {
+    return {
+      allowed: true,
+      status: 'SAME_LOCATION',
+      conflicts: [],
+      labelSl: `Že na lokaciji ${targetProject.location}`,
+      labelEn: `Already at ${targetProject.location}`,
+    };
+  }
+
+  return {
+    allowed: true,
+    status: 'FREE',
+    conflicts: [],
+    labelSl: `Prost (doda se na ${targetProject.location})`,
+    labelEn: `Free (will be assigned to ${targetProject.location})`,
+  };
 }

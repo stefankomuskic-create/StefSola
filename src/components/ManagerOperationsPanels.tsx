@@ -11,12 +11,17 @@ import {
   HeartPulse,
   MapPin,
   Phone,
+  RefreshCw,
+  Stethoscope,
   Ticket,
+  Trash2,
+  Undo2,
   Users,
 } from 'lucide-react';
 import { translateSkillLevel } from '../data/i18n';
 import type {
   ChildRecord,
+  DailyGroupSubstitution,
   InstructorProjectAssignment,
   Language,
   SkiProject,
@@ -28,7 +33,10 @@ import {
   formatDateDDMM,
   formatDateRangeDDMM,
 } from '../utils/dateFormat';
-import { getInstructorSchedule } from '../utils/projectRules';
+import {
+  getEffectiveInstructorForChildOnDate,
+  getInstructorSchedule,
+} from '../utils/projectRules';
 
 export type OperationsSubTab = 'payments' | 'equipment' | 'passes' | 'safety';
 
@@ -36,24 +44,35 @@ interface InstructorCoveragePanelProps {
   instructors: UserAccount[];
   projects: SkiProject[];
   assignments: InstructorProjectAssignment[];
+  substitutions: DailyGroupSubstitution[];
   childrenList: ChildRecord[];
   selectedProjectId: string;
   selectedDayIso: string;
   lang: Language;
   onOpenProjectManager: (projectId?: string) => void;
   onInspectInstructorRoster: (instructorId: string, dayIso?: string, projectId?: string) => void;
+  onOpenGroupSwap: (
+    instructor: UserAccount,
+    opts?: { dateIso?: string; projectId?: string },
+  ) => void;
+  onOpenRemoveInstructor: (instructor: UserAccount) => void;
+  onCancelSubstitution: (subId: string) => void;
 }
 
 export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = ({
   instructors,
   projects,
   assignments,
+  substitutions,
   childrenList,
   selectedProjectId,
   selectedDayIso,
   lang,
   onOpenProjectManager,
   onInspectInstructorRoster,
+  onOpenGroupSwap,
+  onOpenRemoveInstructor,
+  onCancelSubstitution,
 }) => {
   const [locationFilter, setLocationFilter] = useState<string>('ALL');
 
@@ -105,15 +124,33 @@ export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = (
       (a) => a.instructorId === instructorId && a.dates.includes(dateIso),
     );
     const proj = matchingAsg ? projectMap.get(matchingAsg.projectId) : undefined;
-    const kidsOnDay = childrenList.filter(
-      (c) =>
-        c.currentInstructorId === instructorId &&
-        c.startDate <= dateIso &&
-        dateIso <= c.endDate &&
-        (!proj || c.projectId === proj.id),
+    const subOut = substitutions.find(
+      (s) => s.dateIso === dateIso && s.fromInstructorId === instructorId,
     );
-    return { proj, kidsCount: kidsOnDay.length };
+    const subIn = substitutions.find(
+      (s) => s.dateIso === dateIso && s.toInstructorId === instructorId,
+    );
+    const kidsOnDay = childrenList.filter((c) => {
+      if (!(c.startDate <= dateIso && dateIso <= c.endDate)) return false;
+      const eff = getEffectiveInstructorForChildOnDate(c, dateIso, substitutions);
+      if (eff.instructorId !== instructorId) return false;
+      if (proj && c.projectId !== proj.id) return false;
+      return true;
+    });
+    return { proj, kidsCount: kidsOnDay.length, subOut, subIn };
   };
+
+  const visibleSubstitutions = useMemo(() => {
+    return substitutions
+      .filter((s) => {
+        if (selectedDayIso !== 'ALL' && s.dateIso !== selectedDayIso) return false;
+        if (selectedProjectId !== 'ALL' && s.projectId !== 'ALL' && s.projectId !== selectedProjectId) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+  }, [substitutions, selectedDayIso, selectedProjectId]);
 
   return (
     <div className="space-y-4">
@@ -172,6 +209,54 @@ export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = (
         </div>
       </div>
 
+      {/* Active Daily Substitutions Strip */}
+      {visibleSubstitutions.length > 0 && (
+        <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3.5 space-y-2">
+          <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+            <Stethoscope className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              {lang === 'sl'
+                ? `Aktivna dnevna nadomeščanja (${visibleSubstitutions.length})`
+                : `Active Daily Substitutions (${visibleSubstitutions.length})`}
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {visibleSubstitutions.map((sub) => {
+              const proj = projectMap.get(sub.projectId);
+              return (
+                <div
+                  key={sub.id}
+                  className="rounded-xl bg-white border border-amber-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono font-extrabold text-[#EA580C]">
+                      {formatDateDDMM(sub.dateIso)}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-bold text-slate-600 line-through">
+                      {sub.fromInstructorName}
+                    </span>
+                    <span className="font-extrabold text-[#0B1B2B]">→ {sub.toInstructorName}</span>
+                    {proj && (
+                      <span className="text-slate-500">({proj.location})</span>
+                    )}
+                    <span className="text-amber-800 font-semibold">· {sub.reason}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCancelSubstitution(sub.id)}
+                    className="min-h-[30px] px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    <span>{lang === 'sl' ? 'Prekliči' : 'Revert'}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Day × Instructor Allocation Matrix */}
       <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
@@ -219,11 +304,35 @@ export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = (
                       </div>
                     </td>
                     {matrixDates.map((d) => {
-                      const { proj, kidsCount } = getCellInfo(inst.id, d);
+                      const { proj, kidsCount, subOut, subIn } = getCellInfo(inst.id, d);
                       const matchesLoc =
                         locationFilter === 'ALL' || (proj && proj.location === locationFilter);
                       const matchesProj =
                         selectedProjectId === 'ALL' || (proj && proj.id === selectedProjectId);
+
+                      if (subOut) {
+                        return (
+                          <td key={d} className="py-2 px-1.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenGroupSwap(inst, {
+                                  dateIso: d,
+                                  projectId: subOut.projectId !== 'ALL' ? subOut.projectId : undefined,
+                                })
+                              }
+                              className="w-full py-1.5 px-2 rounded-lg border border-amber-300 bg-amber-50 text-left hover:border-amber-500 transition"
+                            >
+                              <div className="text-[10px] font-extrabold text-amber-900 truncate">
+                                {lang === 'sl' ? 'Nadom.' : 'Cover'} → {subOut.toInstructorName.split(' ')[0]}
+                              </div>
+                              <div className="text-[10px] font-semibold text-amber-700 truncate">
+                                {subOut.reason}
+                              </div>
+                            </button>
+                          </td>
+                        );
+                      }
 
                       if (!proj) {
                         return (
@@ -248,14 +357,17 @@ export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = (
                             className={`w-full py-1.5 px-2 rounded-lg border text-left transition ${
                               dimmed
                                 ? 'bg-slate-50 border-slate-200 opacity-45'
-                                : 'bg-emerald-50/70 border-emerald-200 hover:border-[#EA580C]'
+                                : subIn
+                                  ? 'bg-orange-50/80 border-orange-300 hover:border-[#EA580C]'
+                                  : 'bg-emerald-50/70 border-emerald-200 hover:border-[#EA580C]'
                             }`}
                           >
                             <div className="text-[11px] font-extrabold text-[#0B1B2B] truncate">
                               {proj.location}
                             </div>
-                            <div className="text-[10px] font-mono tabular-nums text-[#15803D] font-bold">
+                            <div className="text-[10px] font-mono tabular-nums text-[#15803D] font-bold truncate">
                               {kidsCount} {lang === 'sl' ? 'otrok' : 'kids'}
+                              {subIn ? (lang === 'sl' ? ' · +nad.' : ' · +cov') : ''}
                             </div>
                           </button>
                         </td>
@@ -344,7 +456,7 @@ export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = (
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                 <a
                   href={`tel:${inst.phone}`}
                   className="text-xs font-mono font-bold text-slate-600 hover:text-[#0B1B2B] inline-flex items-center gap-1"
@@ -352,7 +464,20 @@ export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = (
                   <Phone className="w-3.5 h-3.5" />
                   <span>{inst.phone}</span>
                 </a>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenGroupSwap(inst, {
+                        dateIso: selectedDayIso !== 'ALL' ? selectedDayIso : undefined,
+                        projectId: selectedProjectId !== 'ALL' ? selectedProjectId : undefined,
+                      })
+                    }
+                    className="min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-extrabold text-amber-950 inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-[#EA580C]" />
+                    <span>{lang === 'sl' ? 'Zamenjaj' : 'Swap'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => onOpenProjectManager(selectedProjectId)}
@@ -369,10 +494,19 @@ export const InstructorCoveragePanel: React.FC<InstructorCoveragePanelProps> = (
                         selectedProjectId !== 'ALL' ? selectedProjectId : undefined,
                       )
                     }
-                    className="min-h-[36px] px-3 rounded-lg bg-[#0B1B2B] text-white text-xs font-bold hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap"
+                    className="min-h-[36px] px-2.5 rounded-lg bg-[#0B1B2B] text-white text-xs font-bold hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap"
                   >
                     <Users className="w-3.5 h-3.5" />
                     <span>{lang === 'sl' ? 'Otroci' : 'Students'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenRemoveInstructor(inst)}
+                    title={lang === 'sl' ? 'Odstrani učitelja' : 'Remove instructor'}
+                    aria-label={lang === 'sl' ? 'Odstrani učitelja' : 'Remove instructor'}
+                    className="min-h-[36px] min-w-[36px] px-2 rounded-lg border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 inline-flex items-center justify-center transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>

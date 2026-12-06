@@ -13,6 +13,7 @@ import {
   History,
   Phone,
   PlayCircle,
+  RefreshCw,
   Siren,
   Upload,
   UserPlus,
@@ -27,6 +28,7 @@ export interface ManagerShortcutActions {
   onImportSheets: () => void;
   onOpenProjects: () => void;
   onAddInstructor: () => void;
+  onOpenGroupSwap: () => void;
   onOpenCoverage: () => void;
   onOpenEquipmentPayments: (focus?: 'payments' | 'equipment' | 'passes' | 'safety') => void;
   onOpenCalendar: () => void;
@@ -109,6 +111,14 @@ export const ManagerShortcutsModal: React.FC<ManagerShortcutsModalProps> = ({
           sublabel: lang === 'sl' ? 'Nov račun, PIN in nivo skupine' : 'New account, PIN & group level',
           icon: Users,
           onClick: () => run(actions.onAddInstructor),
+        },
+        {
+          id: 'swap-instructor',
+          label: lang === 'sl' ? 'Menjava učitelja (bolniška)' : 'Swap Instructor (Sick Leave)',
+          sublabel: lang === 'sl' ? 'Nadomeščanje za dan ali celoten tečaj' : 'Single-day cover or full course',
+          icon: RefreshCw,
+          accent: 'orange',
+          onClick: () => run(actions.onOpenGroupSwap),
         },
       ],
     },

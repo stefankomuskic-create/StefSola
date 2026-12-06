@@ -19,6 +19,7 @@ import { getTodayIsoDate } from '../services/offlineStore';
 import type {
   AuditEvent,
   ChildRecord,
+  DailyGroupSubstitution,
   InstructorProjectAssignment,
   Language,
   SkiProject,
@@ -38,6 +39,7 @@ interface PayrollViewProps {
   childrenList: ChildRecord[];
   projects: SkiProject[];
   assignments: InstructorProjectAssignment[];
+  substitutions: DailyGroupSubstitution[];
   history: AuditEvent[];
   lang: Language;
   onUpdateHourlyRate: (userId: string, rateEur: number) => void;
@@ -51,6 +53,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
   childrenList,
   projects,
   assignments,
+  substitutions,
   history,
   lang,
   onUpdateHourlyRate,
@@ -115,8 +118,15 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
   }, [childrenList, projectFilter, locationFilter, projectMap]);
 
   const summaries = useMemo(
-    () => computeInstructorPayroll(filteredInstructors, filteredChildren, startDate, endDate),
-    [filteredInstructors, filteredChildren, startDate, endDate],
+    () =>
+      computeInstructorPayroll(
+        filteredInstructors,
+        filteredChildren,
+        startDate,
+        endDate,
+        substitutions,
+      ),
+    [filteredInstructors, filteredChildren, startDate, endDate, substitutions],
   );
 
   // Enrich each instructor summary with project/location schedule & field audit metrics (handovers, check-ins, check-outs)
