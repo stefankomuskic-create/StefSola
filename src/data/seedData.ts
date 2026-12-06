@@ -14,6 +14,7 @@ export const DEFAULT_CONFIG: SchoolConfig = {
   rescuePhone: '112',
   resortName: 'Kranjska Gora',
   checkoutAlertHour: 14,
+  productionMode: false,
 };
 
 export const INITIAL_PROJECTS: SkiProject[] = [

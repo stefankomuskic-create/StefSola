@@ -229,7 +229,9 @@ function doGet(e) {
         return {
           ID_Uporabnika: u.ID_Uporabnika, Uporabnisko_Ime: u.Uporabnisko_Ime,
           PIN: u.PIN, Ime_Priimek: u.Ime_Priimek, Vloga: u.Vloga,
-          Telefon: u.Telefon, Trenutna_Proga: u.Trenutna_Proga, Aktiven: u.Aktiven
+          Telefon: u.Telefon, Trenutna_Proga: u.Trenutna_Proga,
+          Skupina: u.Skupina || '', Nivo_Skupine: u.Nivo_Skupine || '',
+          Urna_Postavka: u.Urna_Postavka || '25', Aktiven: u.Aktiven
         };
       });
       const trenutnoStanje = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.TRENUTNO_STANJE));
@@ -290,8 +292,10 @@ function handleLogin_(ss, body) {
     ok: true,
     user: {
       ID_Uporabnika: match.ID_Uporabnika, Uporabnisko_Ime: match.Uporabnisko_Ime,
-      Ime_Priimek: match.Ime_Priimek, Vloga: match.Vloga,
-      Telefon: match.Telefon, Trenutna_Proga: match.Trenutna_Proga, Aktiven: match.Aktiven
+      PIN: match.PIN, Ime_Priimek: match.Ime_Priimek, Vloga: match.Vloga,
+      Telefon: match.Telefon, Trenutna_Proga: match.Trenutna_Proga,
+      Skupina: match.Skupina || '', Nivo_Skupine: match.Nivo_Skupine || '',
+      Urna_Postavka: match.Urna_Postavka || '25', Aktiven: match.Aktiven
     }
   };
 }
@@ -427,6 +431,53 @@ function processEvent_(ss, payload) {
       ]);
     }
     return { ok: true, action: 'upsert_child', childId: cid };
+  }
+
+  if (action === 'upsert_user') {
+    const user = payload.user || {};
+    const uid = String(user.id || ('USR-' + Date.now()));
+    const rows = usersSheet.getDataRange().getValues();
+    let foundRow = -1;
+    let existingPassword = '';
+    for (let r = 1; r < rows.length; r++) {
+      if (String(rows[r][0]) === uid) {
+        foundRow = r + 1;
+        existingPassword = String(rows[r][2] || '');
+        break;
+      }
+    }
+    const rowData = [
+      uid,
+      String(user.username || '').trim().toLowerCase(),
+      String(user.password || existingPassword || '').trim(),
+      String(user.pin || '').trim(),
+      String(user.fullName || '').trim(),
+      String(user.role || 'UCITELJ').toUpperCase() === 'MANAGER' ? 'MANAGER' : 'UCITELJ',
+      String(user.phone || '').trim(),
+      String(user.currentSlope || 'Otroški poligon').trim(),
+      String(user.groupName || '').trim(),
+      String(user.groupLevel || '').trim(),
+      Number(user.hourlyRateEur) || 25,
+      user.active === false ? 'NE' : 'DA'
+    ];
+    if (foundRow > 0) {
+      usersSheet.getRange(foundRow, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      usersSheet.appendRow(rowData);
+    }
+    return { ok: true, action: 'upsert_user', userId: uid };
+  }
+
+  if (action === 'remove_user') {
+    const uid = String(payload.instructorId || payload.userId || '');
+    const rows = usersSheet.getDataRange().getValues();
+    for (let r = 1; r < rows.length; r++) {
+      if (String(rows[r][0]) === uid) {
+        usersSheet.getRange(r + 1, 12).setValue('NE');
+        break;
+      }
+    }
+    return { ok: true, action: 'remove_user', userId: uid };
   }
 
   if (action === 'cash_payment') {

@@ -775,3 +775,59 @@ export async function pushQueueToGoogleSheets(
     : { ok: false, error: formatGasError(json?.error) };
 }
 
+export async function authenticateWithGoogleSheets(
+  config: SchoolConfig,
+  credentials: { pin?: string; username?: string; password?: string },
+): Promise<{ ok: boolean; user?: UserAccount; error?: string }> {
+  const trimmedUrl = config.gasWebAppUrl.trim();
+  if (!trimmedUrl || classifyGoogleUrl(trimmedUrl) !== 'gas_exec') {
+    return { ok: false, error: 'Google Apps Script URL (/exec) ni nastavljen.' };
+  }
+
+  const proxyRes = await callGoogleProxy({
+    url: trimmedUrl,
+    method: 'POST',
+    expect: 'json',
+    payload: {
+      action: 'login',
+      secret: config.appSecret.trim(),
+      pin: credentials.pin?.trim() || '',
+      username: credentials.username?.trim().toLowerCase() || '',
+      password: credentials.password?.trim() || '',
+    },
+  });
+
+  if (!proxyRes.ok) {
+    return { ok: false, error: proxyRes.error || 'Prijava na strežnik ni uspela.' };
+  }
+
+  const json = proxyRes.data as {
+    ok?: boolean;
+    error?: string;
+    user?: Record<string, string>;
+  } | undefined;
+
+  if (!json?.ok || !json.user) {
+    return { ok: false, error: formatGasError(json?.error || 'Napačni prijavni podatki ali PIN.') };
+  }
+
+  const u = json.user;
+  const account: UserAccount = {
+    id: u.ID_Uporabnika || `USR-${Date.now()}`,
+    username: u.Uporabnisko_Ime || credentials.username?.trim().toLowerCase() || '',
+    password: '',
+    pin: u.PIN || credentials.pin?.trim() || '',
+    fullName: u.Ime_Priimek || u.Uporabnisko_Ime || 'Uporabnik',
+    role: normalizeRole(u.Vloga),
+    phone: u.Telefon || '',
+    currentSlope: u.Trenutna_Proga || 'Otroški poligon',
+    groupName: u.Skupina || '',
+    groupLevel: u.Nivo_Skupine ? normalizeSkill(u.Nivo_Skupine) : undefined,
+    hourlyRateEur: u.Urna_Postavka ? Number(u.Urna_Postavka) || 25 : 25,
+    active: u.Aktiven ? parseBoolYesNo(u.Aktiven) : true,
+  };
+
+  return { ok: true, user: account };
+}
+
+

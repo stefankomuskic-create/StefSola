@@ -11,14 +11,25 @@ import {
   Database,
   Download,
   RefreshCw,
+  Rocket,
   Smartphone,
   Sparkles,
 } from 'lucide-react';
 import { GAS_CODE_SOURCE, GOOGLE_SHEETS_SCHEMA } from '../data/gasTemplate';
 import { DICTIONARY } from '../data/i18n';
 import { classifyGoogleUrl } from '../services/offlineStore';
-import type { Language, OfflineQueueItem, SchoolConfig } from '../types/skiSchool';
+import type {
+  Language,
+  OfflineQueueItem,
+  SchoolConfig,
+  UserAccount,
+  UserRole,
+} from '../types/skiSchool';
 import { formatTimestampDDMM } from '../utils/dateFormat';
+import {
+  ProductionUsersTab,
+  type ProductionInitPayload,
+} from './ProductionUsersTab';
 
 interface SyncStatusBanner {
   tone: 'ok' | 'warning' | 'error';
@@ -28,6 +39,8 @@ interface SyncStatusBanner {
 
 interface SheetsAndApkHubProps {
   config: SchoolConfig;
+  users: UserAccount[];
+  currentUserId: string;
   queue: OfflineQueueItem[];
   isSyncing: boolean;
   isEffectivelyOnline: boolean;
@@ -37,10 +50,16 @@ interface SheetsAndApkHubProps {
   onSaveAndTestConfig: (next: SchoolConfig) => void;
   onInitSheetTabs: (next: SchoolConfig) => Promise<void>;
   onSyncNow: () => void;
+  onToggleProductionMode: (enabled: boolean) => void;
+  onOpenAddUser: (role: UserRole) => void;
+  onToggleUserActive: (user: UserAccount) => void;
+  onInitializeProduction: (payload: ProductionInitPayload) => void;
 }
 
 export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   config,
+  users,
+  currentUserId,
   queue,
   isSyncing,
   isEffectivelyOnline,
@@ -50,6 +69,10 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   onSaveAndTestConfig,
   onInitSheetTabs,
   onSyncNow,
+  onToggleProductionMode,
+  onOpenAddUser,
+  onToggleUserActive,
+  onInitializeProduction,
 }) => {
   const t = DICTIONARY[lang];
   const [gasUrl, setGasUrl] = useState(config.gasWebAppUrl);
@@ -58,7 +81,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   const [rescuePhone, setRescuePhone] = useState(config.rescuePhone);
   const [resortName, setResortName] = useState(config.resortName);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [activeTab, setActiveTab] = useState<'guide' | 'connect' | 'schema' | 'code' | 'apk'>('connect');
+  const [activeTab, setActiveTab] = useState<'production' | 'connect' | 'guide' | 'schema' | 'code' | 'apk'>('production');
 
   const urlKind = useMemo(() => classifyGoogleUrl(gasUrl), [gasUrl]);
 
@@ -115,6 +138,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {(
           [
+            ['production', lang === 'sl' ? 'Produkcija in uporabniki' : 'Production & Users', Rocket],
             ['connect', lang === 'sl' ? 'Povezava in čakalna vrsta' : 'Connection & Queue', CloudUpload],
             ['guide', lang === 'sl' ? 'Navodila Google Sheets' : 'Google Sheets Guide', BookOpen],
             ['schema', lang === 'sl' ? 'Struktura stolpcev' : 'Sheet Columns', Database],
@@ -140,6 +164,19 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
           );
         })}
       </div>
+
+      {activeTab === 'production' && (
+        <ProductionUsersTab
+          users={users}
+          currentUserId={currentUserId}
+          config={config}
+          lang={lang}
+          onToggleProductionMode={onToggleProductionMode}
+          onOpenAddUser={onOpenAddUser}
+          onToggleUserActive={onToggleUserActive}
+          onInitializeProduction={onInitializeProduction}
+        />
+      )}
 
       {activeTab === 'guide' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -50,9 +50,11 @@ import { RemoveInstructorModal } from './components/RemoveInstructorModal';
 import { SheetsAndApkHub } from './components/SheetsAndApkHub';
 import { SosModal } from './components/SosModal';
 import { TeamContactsModal } from './components/TeamContactsModal';
+import type { ProductionInitPayload } from './components/ProductionUsersTab';
 import { DICTIONARY } from './data/i18n';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
+  authenticateWithGoogleSheets,
   fetchFromGoogleSheets,
   formatSlovenianTimestamp,
   getTodayIsoDate,
@@ -78,6 +80,7 @@ import type {
   SkiProject,
   SkiSchoolDatabase,
   UserAccount,
+  UserRole,
 } from './types/skiSchool';
 import { formatBirthDate, formatDateDDMM } from './utils/dateFormat';
 import {
@@ -125,6 +128,7 @@ export default function App() {
   const [showAddChildModal, setShowAddChildModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showAddInstructorModal, setShowAddInstructorModal] = useState(false);
+  const [addUserDefaultRole, setAddUserDefaultRole] = useState<UserRole>('UCITELJ');
   const [groupSwapContext, setGroupSwapContext] = useState<{
     instructor?: UserAccount;
     dateIso?: string;
@@ -1055,8 +1059,8 @@ export default function App() {
 
   const handleAddInstructor = (newUser: Omit<UserAccount, 'id' | 'active'>) => {
     setShowAddInstructorModal(false);
-    const nextNum = db.users.length + 1;
-    const userId = `USR-${String(nextNum).padStart(2, '0')}`;
+    const userId = `USR-${Date.now().toString(36).toUpperCase().slice(-5)}`;
+    const isAdmin = newUser.role === 'MANAGER';
 
     enqueueAndSync(
       (prev) => ({
@@ -1067,13 +1071,174 @@ export default function App() {
         id: eventId,
         action: 'upsert_user',
         createdAt: ts,
-        summarySl: `Nov učitelj: ${newUser.fullName} (PIN ${newUser.pin})`,
-        summaryEn: `New instructor: ${newUser.fullName} (PIN ${newUser.pin})`,
+        summarySl: isAdmin
+          ? `Nov administrator: ${newUser.fullName}`
+          : `Nov učitelj: ${newUser.fullName}`,
+        summaryEn: isAdmin
+          ? `New administrator: ${newUser.fullName}`
+          : `New instructor: ${newUser.fullName}`,
         payload: { user: { ...newUser, id: userId, active: true }, timestamp: ts },
       }),
-      lang === 'sl' ? 'Učitelj uspešno dodan.' : 'Instructor added.',
+      isAdmin
+        ? lang === 'sl'
+          ? 'Administrator uspešno dodan.'
+          : 'Administrator added.'
+        : lang === 'sl'
+          ? 'Učitelj uspešno dodan.'
+          : 'Instructor added.',
     );
   };
+
+  const handleToggleUserActive = (user: UserAccount) => {
+    if (!activeUserRecord) return;
+    if (user.id === activeUserRecord.id) return;
+    const nextActive = !user.active;
+
+    if (!nextActive && user.role === 'UCITELJ') {
+      // For deactivating instructors who may have children assigned, open RemoveInstructorModal for safe child reassignment
+      const hasChildren = db.children.some((c) => c.currentInstructorId === user.id);
+      if (hasChildren) {
+        setRemoveInstructorTarget(user);
+        return;
+      }
+    }
+
+    enqueueAndSync(
+      (prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.id === user.id ? { ...u, active: nextActive } : u)),
+      }),
+      (eventId, ts) => ({
+        id: eventId,
+        action: nextActive ? 'upsert_user' : 'remove_user',
+        createdAt: ts,
+        summarySl: nextActive
+          ? `Aktiviran uporabnik: ${user.fullName}`
+          : `Deaktiviran uporabnik: ${user.fullName}`,
+        summaryEn: nextActive
+          ? `Reactivated user: ${user.fullName}`
+          : `Deactivated user: ${user.fullName}`,
+        payload: nextActive
+          ? { user: { ...user, active: true }, timestamp: ts }
+          : { instructorId: user.id, userId: user.id, timestamp: ts },
+      }),
+      nextActive
+        ? lang === 'sl'
+          ? `Račun ${user.fullName} je ponovno aktiven.`
+          : `${user.fullName} reactivated.`
+        : lang === 'sl'
+          ? `Račun ${user.fullName} je deaktiviran.`
+          : `${user.fullName} deactivated.`,
+    );
+  };
+
+  const handleToggleProductionMode = (enabled: boolean) => {
+    const nextConfig: SchoolConfig = { ...config, productionMode: enabled };
+    setConfig(nextConfig);
+    saveSchoolConfig(nextConfig);
+    showToast(
+      enabled
+        ? lang === 'sl'
+          ? 'Produkcijski način vklopljen — demo računi so skriti na prijavi.'
+          : 'Production mode enabled — demo accounts hidden on login.'
+        : lang === 'sl'
+          ? 'Demo prijava ponovno vidna.'
+          : 'Demo quick login shown again.',
+      'ok',
+    );
+  };
+
+  const handleInitializeProduction = (payload: ProductionInitPayload) => {
+    const today = getTodayIsoDate();
+    const endDateObj = new Date();
+    endDateObj.setDate(endDateObj.getDate() + 30);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const endIso = `${endDateObj.getFullYear()}-${pad(endDateObj.getMonth() + 1)}-${pad(endDateObj.getDate())}`;
+    const ts = formatSlovenianTimestamp();
+    const adminId = `USR-ADM-${Date.now().toString(36).toUpperCase().slice(-4)}`;
+    const projectId = `PRJ-${Date.now().toString(36).toUpperCase().slice(-4)}`;
+
+    const adminUser: UserAccount = {
+      id: adminId,
+      username: payload.adminUsername,
+      password: payload.adminPassword,
+      pin: payload.adminPin,
+      fullName: payload.adminFullName,
+      role: 'MANAGER',
+      phone: payload.adminPhone,
+      currentSlope: 'Pisarna / Baza',
+      hourlyRateEur: 30,
+      active: true,
+    };
+
+    const initialProject: SkiProject = {
+      id: projectId,
+      name: payload.projectName,
+      location: payload.projectLocation,
+      startDate: today,
+      endDate: endIso,
+      notes: lang === 'sl' ? 'Produkcijski projekt smučarske šole' : 'Production ski school project',
+    };
+
+    const nextConfig: SchoolConfig = {
+      ...config,
+      productionMode: true,
+      managerPhone: payload.adminPhone || config.managerPhone,
+      resortName: payload.projectLocation || config.resortName,
+    };
+    setConfig(nextConfig);
+    saveSchoolConfig(nextConfig);
+
+    const queueItem: OfflineQueueItem | null = nextConfig.gasWebAppUrl.trim()
+      ? {
+          id: `evt_prod_${Date.now()}`,
+          action: 'upsert_user',
+          createdAt: ts,
+          summarySl: `Produkcijski administrator: ${adminUser.fullName}`,
+          summaryEn: `Production administrator: ${adminUser.fullName}`,
+          payload: { user: adminUser, timestamp: ts },
+        }
+      : null;
+
+    setDb({
+      projects: [initialProject],
+      assignments: [],
+      substitutions: [],
+      users: [adminUser],
+      children: [],
+      history: [],
+      queue: queueItem ? [queueItem] : [],
+      lastSyncedAt: null,
+    });
+
+    setCurrentUser(adminUser);
+    saveSession(adminUser);
+    showToast(
+      lang === 'sl'
+        ? `Produkcijska baza pripravljena! Prijavljeni ste kot ${adminUser.fullName} (PIN ${adminUser.pin}).`
+        : `Production database initialized! Signed in as ${adminUser.fullName}.`,
+      'ok',
+    );
+  };
+
+  const handleCloudAuthenticate = useCallback(
+    async (creds: { pin?: string; username?: string; password?: string }) => {
+      const res = await authenticateWithGoogleSheets(config, creds);
+      if (res.ok && res.user) {
+        setDb((prev) => {
+          const exists = prev.users.some((u) => u.id === res.user!.id);
+          return {
+            ...prev,
+            users: exists
+              ? prev.users.map((u) => (u.id === res.user!.id ? { ...u, ...res.user! } : u))
+              : [...prev.users, res.user!],
+          };
+        });
+      }
+      return res;
+    },
+    [config],
+  );
 
   const handleRemoveInstructor = (
     instructor: UserAccount,
@@ -1925,9 +2090,14 @@ export default function App() {
     return (
       <LoginScreen
         users={db.users}
+        config={config}
+        isOnline={isEffectivelyOnline}
+        isSyncing={isSyncing}
         lang={lang}
         onToggleLang={() => setLang((l) => (l === 'sl' ? 'en' : 'sl'))}
         onLogin={handleLogin}
+        onSyncUsers={() => syncWithCloud(false)}
+        onCloudAuthenticate={handleCloudAuthenticate}
       />
     );
   }
@@ -1953,8 +2123,8 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F4F7FA] text-[#0B1B2B] flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 bg-[#0B1B2B] text-white shrink-0 sticky top-0 h-screen">
-        <div className="px-6 py-5 border-b border-white/10 flex items-center gap-2.5">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 bg-[#0B1B2B] text-white shrink-0 sticky top-0 h-dvh max-h-dvh overflow-y-auto">
+        <div className="px-5 py-3.5 border-b border-white/10 flex items-center gap-2.5 shrink-0">
           <div className="w-7 h-7 rounded-lg bg-[#EA580C] flex items-center justify-center shrink-0">
             <Mountain className="w-4 h-4 text-white" />
           </div>
@@ -1963,7 +2133,7 @@ export default function App() {
           </span>
         </div>
 
-        <nav className="flex-1 p-4 space-y-1.5">
+        <nav className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -1972,26 +2142,26 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`w-full min-h-[48px] px-4 rounded-xl text-sm font-bold flex items-center gap-3 transition whitespace-nowrap ${
+                className={`w-full min-h-[44px] px-3.5 rounded-xl text-sm font-bold flex items-center gap-3 transition whitespace-nowrap ${
                   active
                     ? 'bg-[#EA580C] text-white'
                     : 'text-slate-300 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                <Icon className="w-5 h-5 shrink-0" />
-                <span>{item.label}</span>
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-white/10 space-y-2.5">
+        <div className="p-3 border-t border-white/10 space-y-2 shrink-0">
           {isManager && (
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowShortcutsModal(true)}
-                className="min-h-[42px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                className="min-h-[38px] px-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
               >
                 <Zap className="w-3.5 h-3.5 text-[#FDBA74] shrink-0" />
                 <span>{lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}</span>
@@ -1999,7 +2169,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowNotificationsModal(true)}
-                className="min-h-[42px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                className="min-h-[38px] px-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
               >
                 <Bell className="w-3.5 h-3.5 text-[#FDBA74] shrink-0" />
                 <span>
@@ -2010,58 +2180,58 @@ export default function App() {
             </div>
           )}
 
-          <PWAInstallButton lang={lang} />
-
           <button
             type="button"
             onClick={() => setShowSosModal(true)}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 transition"
+            className="w-full min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition"
           >
             <Siren className="w-4 h-4 shrink-0" />
             <span>{t.sosTitle}</span>
           </button>
 
-          <div className="rounded-xl bg-white/5 px-3.5 py-3">
-            <div className="text-sm font-bold text-white truncate">
-              {activeUserRecord.fullName}
+          <div className="rounded-xl bg-white/5 px-3 py-2 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">
+                {activeUserRecord.fullName}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {isManager ? t.roleManager : t.roleInstructor}
+              </div>
             </div>
-            <div className="text-xs text-slate-400 truncate mt-0.5">
-              {isManager ? t.roleManager : t.roleInstructor} · {activeUserRecord.currentSlope}
-            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title={t.logout}
+              className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-red-500/80 text-[11px] font-bold text-white inline-flex items-center gap-1.5 transition shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.logout}</span>
+            </button>
           </div>
-
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 flex items-center justify-center gap-2 transition"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            <span>{t.logout}</span>
-          </button>
         </div>
       </aside>
 
       {/* Main Content Wrapper */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Compact Top Bar (48px mobile height to preserve zero-scroll space) */}
-        <header className="sticky top-0 z-30 h-12 lg:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="sticky top-0 z-30 h-12 lg:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-2.5 sm:px-4 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <div className="lg:hidden w-6 h-6 rounded-md bg-[#EA580C] flex items-center justify-center shrink-0">
               <Mountain className="w-3.5 h-3.5 text-white" />
             </div>
-            <span className="font-display font-extrabold text-sm sm:text-base lg:text-lg text-[#0B1B2B] truncate">
+            <span className="font-display font-extrabold text-sm sm:text-base lg:text-lg text-[#0B1B2B] truncate hidden sm:inline">
               {t.appName}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {isManager && (
               <>
                 <button
                   type="button"
                   onClick={() => setShowShortcutsModal(true)}
                   aria-label={lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}
-                  className="min-h-[38px] px-2.5 rounded-xl bg-orange-50 border border-orange-200 text-[#EA580C] text-xs font-extrabold inline-flex items-center gap-1 hover:bg-orange-100 whitespace-nowrap"
+                  className="min-h-[36px] px-2 sm:px-2.5 rounded-xl bg-orange-50 border border-orange-200 text-[#EA580C] text-xs font-extrabold inline-flex items-center gap-1 hover:bg-orange-100 whitespace-nowrap"
                 >
                   <Zap className="w-4 h-4 shrink-0" />
                   <span className="hidden sm:inline">
@@ -2072,7 +2242,7 @@ export default function App() {
                   type="button"
                   onClick={() => setShowNotificationsModal(true)}
                   aria-label={lang === 'sl' ? 'Obvestila' : 'Alerts'}
-                  className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition ${
+                  className={`min-h-[36px] px-2 sm:px-2.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition ${
                     activeAlertCount > 0
                       ? 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -2095,7 +2265,7 @@ export default function App() {
               type="button"
               onClick={() => setSimulateOffline((v) => !v)}
               title={isEffectivelyOnline ? t.simulateOffline : t.goOnline}
-              className={`min-h-[38px] px-2.5 sm:px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+              className={`min-h-[36px] px-2 sm:px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
                 isEffectivelyOnline
                   ? 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
                   : 'bg-amber-100 border-amber-400 text-amber-950'
@@ -2106,7 +2276,7 @@ export default function App() {
               ) : (
                 <WifiOff className="w-4 h-4 text-amber-800 shrink-0" />
               )}
-              <span className="hidden sm:inline">
+              <span className="hidden md:inline">
                 {isEffectivelyOnline ? t.onlineMode : t.offlineMode}
               </span>
               {db.queue.length > 0 && (
@@ -2122,7 +2292,7 @@ export default function App() {
               onClick={() => syncWithCloud(false)}
               disabled={!isEffectivelyOnline || isSyncing}
               aria-label={t.syncNow}
-              className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center gap-1.5 hover:bg-slate-200/70 disabled:opacity-40 whitespace-nowrap"
+              className="min-h-[36px] px-2 sm:px-3 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B1B2B] inline-flex items-center gap-1.5 hover:bg-slate-200/70 disabled:opacity-40 whitespace-nowrap"
             >
               <RefreshCw className={`w-4 h-4 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
               <span className="hidden md:inline">{isSyncing ? t.syncing : t.syncNow}</span>
@@ -2132,20 +2302,22 @@ export default function App() {
             <button
               type="button"
               onClick={() => setLang((l) => (l === 'sl' ? 'en' : 'sl'))}
-              className="min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-slate-200 bg-white text-xs font-extrabold text-[#0B1B2B] inline-flex items-center gap-1 hover:bg-slate-50 whitespace-nowrap"
+              className="min-h-[36px] px-2 sm:px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-extrabold text-[#0B1B2B] inline-flex items-center gap-1 hover:bg-slate-50 whitespace-nowrap"
             >
               <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span>{lang.toUpperCase()}</span>
             </button>
 
-            {/* Mobile Logout */}
+            {/* Always-Visible Logout Button (Desktop + Mobile) */}
             <button
               type="button"
               onClick={handleLogout}
               aria-label={t.logout}
-              className="lg:hidden min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 bg-white text-slate-700 flex items-center justify-center hover:bg-slate-50"
+              title={t.logout}
+              className="min-h-[36px] px-2 sm:px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-red-50 hover:border-red-200 hover:text-red-700 inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span className="hidden lg:inline">{t.logout}</span>
             </button>
           </div>
         </header>
@@ -2294,6 +2466,8 @@ export default function App() {
           {activeSection === 'sheets' && isManager && (
             <SheetsAndApkHub
               config={config}
+              users={db.users}
+              currentUserId={activeUserRecord.id}
               queue={db.queue}
               isSyncing={isSyncing}
               isEffectivelyOnline={isEffectivelyOnline}
@@ -2303,6 +2477,13 @@ export default function App() {
               onSaveAndTestConfig={handleSaveAndTestConfig}
               onInitSheetTabs={handleInitSheetTabs}
               onSyncNow={() => syncWithCloud(false)}
+              onToggleProductionMode={handleToggleProductionMode}
+              onOpenAddUser={(role) => {
+                setAddUserDefaultRole(role);
+                setShowAddInstructorModal(true);
+              }}
+              onToggleUserActive={handleToggleUserActive}
+              onInitializeProduction={handleInitializeProduction}
             />
           )}
         </main>
@@ -2484,7 +2665,12 @@ export default function App() {
       {showAddInstructorModal && (
         <AddInstructorModal
           lang={lang}
-          onClose={() => setShowAddInstructorModal(false)}
+          existingUsers={db.users}
+          defaultRole={addUserDefaultRole}
+          onClose={() => {
+            setShowAddInstructorModal(false);
+            setAddUserDefaultRole('UCITELJ');
+          }}
           onSave={handleAddInstructor}
         />
       )}

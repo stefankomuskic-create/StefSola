@@ -84,7 +84,8 @@ function ensureSchema_() {
   ]);
   getOrCreateSheet_(ss, SHEET_NAMES.UPORABNIKI, [
     'ID_Uporabnika', 'Uporabnisko_Ime', 'Geslo', 'PIN', 'Ime_Priimek',
-    'Vloga', 'Telefon', 'Trenutna_Proga', 'Aktiven'
+    'Vloga', 'Telefon', 'Trenutna_Proga', 'Skupina', 'Nivo_Skupine',
+    'Urna_Postavka', 'Aktiven'
   ]);
   getOrCreateSheet_(ss, SHEET_NAMES.TRENUTNO_STANJE, [
     'ID_Otroka', 'Ime_Otroka', 'Trenutni_Ucitelj_ID', 'Trenutni_Ucitelj_Ime',
@@ -399,12 +400,48 @@ function processEvent_(ss, payload) {
   if (action === 'upsert_user') {
     const user = payload.user || {};
     const uid = String(user.id || ('USR-' + Date.now()));
-    usersSheet.appendRow([
-      uid, user.username || '', user.password || 'smuci2026', user.pin || '',
-      user.fullName || '', user.role || 'UCITELJ', user.phone || '',
-      user.currentSlope || 'Otroški poligon', user.active === false ? 'NE' : 'DA'
-    ]);
+    const rows = usersSheet.getDataRange().getValues();
+    let foundRow = -1;
+    let existingPassword = '';
+    for (let r = 1; r < rows.length; r++) {
+      if (String(rows[r][0]) === uid) {
+        foundRow = r + 1;
+        existingPassword = String(rows[r][2] || '');
+        break;
+      }
+    }
+    const rowData = [
+      uid,
+      String(user.username || '').trim().toLowerCase(),
+      String(user.password || existingPassword || '').trim(),
+      String(user.pin || '').trim(),
+      String(user.fullName || '').trim(),
+      String(user.role || 'UCITELJ').toUpperCase() === 'MANAGER' ? 'MANAGER' : 'UCITELJ',
+      String(user.phone || '').trim(),
+      String(user.currentSlope || 'Otroški poligon').trim(),
+      String(user.groupName || '').trim(),
+      String(user.groupLevel || '').trim(),
+      Number(user.hourlyRateEur) || 25,
+      user.active === false ? 'NE' : 'DA'
+    ];
+    if (foundRow > 0) {
+      usersSheet.getRange(foundRow, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      usersSheet.appendRow(rowData);
+    }
     return { ok: true, action: 'upsert_user', userId: uid };
+  }
+
+  if (action === 'remove_user') {
+    const uid = String(payload.instructorId || payload.userId || '');
+    const rows = usersSheet.getDataRange().getValues();
+    for (let r = 1; r < rows.length; r++) {
+      if (String(rows[r][0]) === uid) {
+        usersSheet.getRange(r + 1, 12).setValue('NE');
+        break;
+      }
+    }
+    return { ok: true, action: 'remove_user', userId: uid };
   }
 
   if (action === 'upsert_child') {

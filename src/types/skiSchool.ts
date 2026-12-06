@@ -140,6 +140,7 @@ export interface SchoolConfig {
   rescuePhone: string;
   resortName: string;
   checkoutAlertHour: number;
+  productionMode?: boolean;
 }
 
 export interface SkiSchoolDatabase {
