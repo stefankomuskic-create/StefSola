@@ -25,16 +25,73 @@ import {
 } from '../utils/credentialCrypto';
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12-hour field shift session expiry
+const SESSION_TOKEN_TTL_MS = 6 * 60 * 60 * 1000; // Matches 6-hour Apps Script CacheService TTL
 
 const STORAGE_KEYS = {
   DB: 'stefsola_db_v4',
   DEMO_DB: 'stefsola_demo_db_v1',
   DEMO_MODE: 'stefsola_demo_mode_v1',
   SESSION: 'alpinsola_session_v1',
+  SESSION_TOKEN: 'stefsola_session_token_v1',
   DEMO_SESSION: 'stefsola_demo_session_v1',
   CONFIG: 'alpinsola_config_v1',
   LANG: 'alpinsola_lang_v1',
 };
+
+const SHEET_ERROR_RE = /^#(ERROR!|NAME\?|VALUE!|REF!|N\/A|DIV\/0!|NUM!)$/i;
+
+/**
+ * Defensively coerces any value coming from Google Sheets (which may be a number like 386,
+ * null, boolean, or a Sheets formula error like #ERROR!) into a clean JS string.
+ */
+export function safeStr(val: unknown, fallback = ''): string {
+  if (val === null || val === undefined) return fallback;
+  let str = String(val);
+  if (str.startsWith("'")) {
+    str = str.slice(1);
+  }
+  const trimmed = str.trim();
+  if (!trimmed || SHEET_ERROR_RE.test(trimmed)) return fallback;
+  return trimmed;
+}
+
+/**
+ * Extracts a calendar YYYY-MM-DD date string without timezone shifts.
+ * Handles 'YYYY-MM-DD', 'YYYY-MM-DD HH:mm:ss', 'YYYY-MM-DDTHH:mm:ss...', and 'DD.MM.YYYY'.
+ */
+export function normalizeDateIso(val: unknown, fallback: string): string {
+  const str = safeStr(val);
+  if (!str) return fallback;
+  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+  const euMatch = str.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);
+  if (euMatch) {
+    const dd = euMatch[1].padStart(2, '0');
+    const mm = euMatch[2].padStart(2, '0');
+    return `${euMatch[3]}-${mm}-${dd}`;
+  }
+  return fallback;
+}
+
+/**
+ * Extracts a clean HH:mm time string from Sheets values like '1899-12-30 09:00:00',
+ * '1899-12-30T09:00:00.000Z', '09:00:00', '9:00', or '09:00'.
+ */
+export function normalizeTimeHHMM(val: unknown, fallback: string): string {
+  const str = safeStr(val);
+  if (!str) return fallback;
+  const match = str.match(/(?:^|[ T])(\d{1,2}):(\d{2})/);
+  if (match) {
+    const hh = Number(match[1]);
+    const mm = Number(match[2]);
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    }
+  }
+  return fallback;
+}
 
 export function formatSlovenianTimestamp(date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -48,7 +105,7 @@ export function getTodayIsoDate(): string {
 }
 
 function normalizeScheduleSlot(value: unknown): ScheduleSlot {
-  const s = String(value || '').trim().toUpperCase();
+  const s = safeStr(value).toUpperCase();
   if (s === 'CEL_DAN' || s === 'DOPOLDAN' || s === 'POPOLDAN' || s === 'PO_URAH') return s;
   return 'CEL_DAN';
 }
@@ -80,41 +137,44 @@ function migrateChild(child: Partial<ChildRecord>, defaultProjectId = 'PRJ-KG'):
       ? child.priceEur
       : estimateDefaultPriceEur(slot);
   const age = Number(child.age) || 6;
+  const startDate = normalizeDateIso(child.startDate, fallbackDate);
+  const endDate = normalizeDateIso(child.endDate, startDate);
+  const normalizedBirthDate = normalizeDateIso(child.birthDate, '');
   return {
-    id: child.id || `OTR-${Date.now()}`,
-    fullName: child.fullName || '',
+    id: safeStr(child.id, `OTR-${Date.now()}`),
+    fullName: safeStr(child.fullName),
     age,
-    birthDate: child.birthDate || estimateBirthDateFromAge(age),
-    projectId: child.projectId || defaultProjectId,
-    parentName: child.parentName || '',
-    parentPhone: child.parentPhone || '',
-    secondaryPhone: child.secondaryPhone || '',
-    skillLevel: child.skillLevel || 'Začetnik',
+    birthDate: normalizedBirthDate || estimateBirthDateFromAge(age),
+    projectId: safeStr(child.projectId, defaultProjectId),
+    parentName: safeStr(child.parentName),
+    parentPhone: safeStr(child.parentPhone),
+    secondaryPhone: safeStr(child.secondaryPhone),
+    skillLevel: (safeStr(child.skillLevel) as SkillLevel) || 'Začetnik',
     rentalEquipment: Boolean(child.rentalEquipment),
-    medicalNote: child.medicalNote || '',
+    medicalNote: safeStr(child.medicalNote),
     chairliftEscort: Boolean(child.chairliftEscort),
-    diplomaNote: child.diplomaNote || '',
-    groupName: child.groupName || '',
-    currentInstructorId: child.currentInstructorId || '',
-    currentInstructorName: child.currentInstructorName || '',
-    status: child.status || 'Prijavljen',
-    slopeLocation: child.slopeLocation || 'Otroški poligon',
-    checkInTime: child.checkInTime || '',
-    checkOutTime: child.checkOutTime || '',
-    lastUpdated: child.lastUpdated || '',
-    startDate: child.startDate || fallbackDate,
-    endDate: child.endDate || child.startDate || fallbackDate,
+    diplomaNote: safeStr(child.diplomaNote),
+    groupName: safeStr(child.groupName),
+    currentInstructorId: safeStr(child.currentInstructorId),
+    currentInstructorName: safeStr(child.currentInstructorName),
+    status: (safeStr(child.status) as AttendanceStatus) || 'Prijavljen',
+    slopeLocation: safeStr(child.slopeLocation, 'Otroški poligon'),
+    checkInTime: safeStr(child.checkInTime),
+    checkOutTime: safeStr(child.checkOutTime),
+    lastUpdated: safeStr(child.lastUpdated),
+    startDate,
+    endDate,
     scheduleSlot: slot,
-    startTime: child.startTime || defStart,
-    endTime: child.endTime || defEnd,
+    startTime: normalizeTimeHHMM(child.startTime, defStart),
+    endTime: normalizeTimeHHMM(child.endTime, defEnd),
     paid: isPaid,
     hasSkiPass: child.hasSkiPass !== undefined ? Boolean(child.hasSkiPass) : true,
     priceEur,
     paymentMethod: child.paymentMethod || (isPaid ? 'NAKAZILO' : 'NEPLACANO'),
-    paidAt: child.paidAt || '',
-    paidByInstructorId: child.paidByInstructorId || '',
-    paidByInstructorName: child.paidByInstructorName || '',
-    paymentNote: child.paymentNote || '',
+    paidAt: safeStr(child.paidAt),
+    paidByInstructorId: safeStr(child.paidByInstructorId),
+    paidByInstructorName: safeStr(child.paidByInstructorName),
+    paymentNote: safeStr(child.paymentNote),
   };
 }
 
@@ -126,20 +186,42 @@ export function loadLocalDatabase(): SkiSchoolDatabase {
     if (!Array.isArray(parsed.users) || !Array.isArray(parsed.children)) {
       return structuredClone(INITIAL_DATABASE);
     }
+    const today = getTodayIsoDate();
     const projects =
       Array.isArray(parsed.projects) && parsed.projects.length > 0
-        ? parsed.projects
+        ? parsed.projects.map((p) => {
+            const start = normalizeDateIso(p.startDate, today);
+            return {
+              ...p,
+              id: safeStr(p.id, 'PRJ-KG'),
+              name: safeStr(p.name, 'Projekt'),
+              location: safeStr(p.location, 'Kranjska Gora'),
+              startDate: start,
+              endDate: normalizeDateIso(p.endDate, start),
+              notes: safeStr(p.notes),
+            };
+          })
         : structuredClone(INITIAL_PROJECTS);
     const assignments = Array.isArray(parsed.assignments)
       ? parsed.assignments
       : structuredClone(INITIAL_ASSIGNMENTS);
     const defaultProjId = projects[0]?.id || 'PRJ-KG';
 
+    const sanitizedUsers: UserAccount[] = parsed.users.map((u) => ({
+      ...u,
+      id: safeStr(u.id),
+      username: safeStr(u.username),
+      fullName: safeStr(u.fullName),
+      phone: safeStr(u.phone),
+      currentSlope: safeStr(u.currentSlope, 'Otroški poligon'),
+      groupName: safeStr(u.groupName),
+    }));
+
     return {
       projects,
       assignments,
       substitutions: Array.isArray(parsed.substitutions) ? parsed.substitutions : [],
-      users: parsed.users,
+      users: sanitizedUsers,
       children: parsed.children.map((c) => migrateChild(c, defaultProjId)),
       history: Array.isArray(parsed.history) ? parsed.history : [],
       queue: Array.isArray(parsed.queue) ? parsed.queue : [],
@@ -184,10 +266,54 @@ export function loadSavedSession(): UserAccount | null {
   }
 }
 
+interface StoredSessionTokenEnvelope {
+  token: string;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+export function loadSavedSessionToken(): string | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SESSION_TOKEN);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSessionTokenEnvelope>;
+    if (!parsed.token || typeof parsed.token !== 'string') {
+      localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
+      return null;
+    }
+    if (parsed.expiresAt && Date.now() > Number(parsed.expiresAt)) {
+      localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
+      return null;
+    }
+    return parsed.token;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSessionToken(token: string | null): void {
+  try {
+    if (!token) {
+      localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
+    } else {
+      const now = Date.now();
+      const envelope: StoredSessionTokenEnvelope = {
+        token,
+        issuedAt: now,
+        expiresAt: now + SESSION_TOKEN_TTL_MS,
+      };
+      localStorage.setItem(STORAGE_KEYS.SESSION_TOKEN, JSON.stringify(envelope));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function saveSession(user: UserAccount | null): void {
   try {
     if (!user) {
       localStorage.removeItem(STORAGE_KEYS.SESSION);
+      localStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
     } else {
       const envelope: StoredSessionEnvelope = {
         user: stripUserSecretsForSession(user),
@@ -392,29 +518,33 @@ async function callGoogleProxy(opts: {
   payload?: unknown;
   expect: 'json' | 'text';
 }): Promise<ProxyJsonResult> {
-  // 1. Primary path: server-side allowlisted proxy (eliminates browser CORS & 302 redirect "Failed to fetch")
-  try {
-    const proxyRes = await fetch('/api/google-proxy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: opts.url,
-        method: opts.method,
-        payload: opts.payload,
-        expect: opts.expect,
-      }),
-    });
+  // 1. Optional server-side proxy path — only used when explicitly enabled via VITE_USE_GOOGLE_PROXY=true.
+  // Static hosts (Netlify, GitHub Pages, Capacitor APK) call Apps Script /exec directly to avoid noisy 404s.
+  const useServerProxy = import.meta.env.VITE_USE_GOOGLE_PROXY === 'true';
+  if (useServerProxy) {
+    try {
+      const proxyRes = await fetch('/api/google-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: opts.url,
+          method: opts.method,
+          payload: opts.payload,
+          expect: opts.expect,
+        }),
+      });
 
-    const contentType = proxyRes.headers.get('content-type') || '';
-    if (proxyRes.status !== 404 && contentType.includes('application/json')) {
-      const json = (await proxyRes.json()) as ProxyJsonResult;
-      return json;
+      const contentType = proxyRes.headers.get('content-type') || '';
+      if (proxyRes.status !== 404 && contentType.includes('application/json')) {
+        const json = (await proxyRes.json()) as ProxyJsonResult;
+        return json;
+      }
+    } catch {
+      // Fall through to direct fetch
     }
-  } catch {
-    // Fall through to direct fetch when running in a static/Capacitor APK without backend server
   }
 
-  // 2. Fallback path for standalone static / Capacitor APK environments
+  // 2. Direct fetch to Google Apps Script / Google Sheets endpoint
   try {
     const res = await fetch(opts.url, {
       method: opts.method,
@@ -520,11 +650,11 @@ function parseCsvToObjects(csvText: string): Record<string, string>[] {
 }
 
 function mapSheetsTablesToRecords(data: {
-  Otroci: Record<string, string>[];
-  Uporabniki: Record<string, string>[];
-  Trenutno_Stanje: Record<string, string>[];
-  Zgodovina_Dogodkov: Record<string, string>[];
-  Projekti?: Record<string, string>[];
+  Otroci: Record<string, unknown>[];
+  Uporabniki: Record<string, unknown>[];
+  Trenutno_Stanje: Record<string, unknown>[];
+  Zgodovina_Dogodkov: Record<string, unknown>[];
+  Projekti?: Record<string, unknown>[];
 }): {
   users: UserAccount[];
   children: ChildRecord[];
@@ -532,132 +662,44 @@ function mapSheetsTablesToRecords(data: {
   projects: SkiProject[];
   assignments: InstructorProjectAssignment[];
 } {
-  const users: UserAccount[] = (data.Uporabniki || [])
-    .filter((u) => u.ID_Uporabnika || u.Ime_Priimek)
-    .map((u) => {
-      const rawPin = (u.PIN_Hash || u.PIN || '').trim();
-      const rawPass = (u.Geslo_Hash || '').trim();
-      return {
-        id: u.ID_Uporabnika || '',
-        username: u.Uporabnisko_Ime || '',
-        password: '',
-        pin: '',
-        passwordHash: isHashedCredential(rawPass) ? rawPass : undefined,
-        pinHash: isHashedCredential(rawPin) ? rawPin : undefined,
-        fullName: u.Ime_Priimek || '',
-        role: normalizeRole(u.Vloga),
-        phone: u.Telefon || '',
-        currentSlope: u.Trenutna_Proga || 'Otroški poligon',
-        groupName: u.Skupina || '',
-        groupLevel: u.Nivo_Skupine ? normalizeSkill(u.Nivo_Skupine) : undefined,
-        hourlyRateEur: u.Urna_Postavka ? Number(u.Urna_Postavka) || 25 : 25,
-        active: u.Aktiven ? parseBoolYesNo(u.Aktiven) : true,
-      };
-    });
-
-  const stateById = new Map<string, Record<string, string>>();
-  (data.Trenutno_Stanje || []).forEach((st) => {
-    if (st.ID_Otroka) stateById.set(st.ID_Otroka, st);
-  });
-
   const today = getTodayIsoDate();
-  const children: ChildRecord[] = (data.Otroci || [])
-    .filter((c) => c.ID_Otroka || c.Ime_Priimek)
-    .map((c) => {
-      const st = stateById.get(c.ID_Otroka) || {};
-      const slot = normalizeScheduleSlot(c.Termin_Tip);
-      const isPaid = c.Placano ? parseBoolYesNo(c.Placano) : true;
-      return migrateChild({
-        id: c.ID_Otroka || '',
-        fullName: c.Ime_Priimek || '',
-        age: Number(c.Starost) || 6,
-        birthDate: c.Datum_Rojstva || '',
-        projectId: c.Projekt_ID || 'PRJ-KG',
-        parentName: c.Ime_Starsa || '',
-        parentPhone: c.Telefon_Starsa || '',
-        secondaryPhone: c.Sekundarni_Telefon || '',
-        skillLevel: normalizeSkill(c.Stopnja_Znanja),
-        rentalEquipment: parseBoolYesNo(c.Izposojena_Oprema),
-        medicalNote: c.Zdravstvena_Opomba || '',
-        chairliftEscort: parseBoolYesNo(c.Spremstvo_Sedeznica),
-        diplomaNote: c.Opomba_Diploma || '',
-        groupName: c.Skupina || '',
-        currentInstructorId: st.Trenutni_Ucitelj_ID || '',
-        currentInstructorName: st.Trenutni_Ucitelj_Ime || '',
-        status: normalizeStatus(st.Status),
-        slopeLocation: st.Proga_Lokacija || 'Otroški poligon',
-        checkInTime: st.Cas_Prevzema || '',
-        checkOutTime: st.Cas_Oddaje || '',
-        lastUpdated: st.Zadnja_Sprememba || '',
-        startDate: c.Zacetek_Datum || today,
-        endDate: c.Konec_Datum || c.Zacetek_Datum || today,
-        scheduleSlot: slot,
-        startTime: c.Ura_Od || '',
-        endTime: c.Ura_Do || '',
-        paid: isPaid,
-        hasSkiPass: c.Smucarska_Karta ? parseBoolYesNo(c.Smucarska_Karta) : true,
-        priceEur: c.Cena_EUR ? Number(c.Cena_EUR) : estimateDefaultPriceEur(slot),
-        paymentMethod:
-          c.Nacin_Placila === 'GOTOVINA' ||
-          c.Nacin_Placila === 'KARTICA' ||
-          c.Nacin_Placila === 'NAKAZILO' ||
-          c.Nacin_Placila === 'NEPLACANO'
-            ? c.Nacin_Placila
-            : isPaid
-              ? 'NAKAZILO'
-              : 'NEPLACANO',
-        paidAt: c.Cas_Placila || '',
-        paidByInstructorName: c.Pobral_Ucitelj || '',
-        paymentNote: c.Opomba_Placilo || '',
-      });
-    });
-
-  const history: AuditEvent[] = (data.Zgodovina_Dogodkov || [])
-    .filter((h) => h.Casovni_Zig || h.ID_Otroka)
-    .map((h, idx) => ({
-      id: h.Client_Event_ID || `GS-${idx}-${h.Casovni_Zig}`,
-      timestamp: h.Casovni_Zig || '',
-      childId: h.ID_Otroka || '',
-      childName: h.Ime_Otroka || '',
-      fromInstructor: h.Od_Ucitelja || '',
-      toInstructor: h.K_Ucitelju || '',
-      triggeredBy: h.Sprozil_Uporabnik || '',
-      note: h.Opomba || '',
-      eventType: (h.Tip_Dogodka as AuditEvent['eventType']) || 'PREDAJA',
-      synced: true,
-    }));
 
   const projects: SkiProject[] = [];
   const assignments: InstructorProjectAssignment[] = [];
   (data.Projekti || [])
-    .filter((p) => p.ID_Projekta || p.Ime_Projekta)
+    .filter((p) => safeStr(p.ID_Projekta) || safeStr(p.Ime_Projekta))
     .forEach((p) => {
-      const pid = String(p.ID_Projekta || '').trim();
-      const loc = String(p.Lokacija || '').trim();
+      const pid = safeStr(p.ID_Projekta);
+      const loc = safeStr(p.Lokacija);
       if (!pid) return;
+      const startDate = normalizeDateIso(p.Zacetek_Datum, today);
+      const endDate = normalizeDateIso(p.Konec_Datum, startDate);
       projects.push({
         id: pid,
-        name: String(p.Ime_Projekta || pid).trim(),
+        name: safeStr(p.Ime_Projekta, pid),
         location: loc || 'Kranjska Gora',
-        startDate: String(p.Zacetek_Datum || today).slice(0, 10),
-        endDate: String(p.Konec_Datum || p.Zacetek_Datum || today).slice(0, 10),
-        notes: String(p.Opombe || '').trim(),
+        startDate,
+        endDate,
+        notes: safeStr(p.Opombe),
       });
-      if (p.Razpored_JSON) {
+      const rawJson = safeStr(p.Razpored_JSON);
+      if (rawJson) {
         try {
-          const parsed = JSON.parse(String(p.Razpored_JSON));
+          const parsed = JSON.parse(rawJson);
           if (Array.isArray(parsed)) {
             parsed.forEach((a: Record<string, unknown>) => {
-              const instId = String(a.instructorId || '').trim();
+              const instId = safeStr(a.instructorId);
               const dates = Array.isArray(a.dates)
-                ? a.dates.map((d) => String(d).slice(0, 10)).filter(Boolean)
+                ? a.dates
+                    .map((d) => normalizeDateIso(d, ''))
+                    .filter(Boolean)
                 : [];
               if (instId && dates.length > 0) {
                 assignments.push({
-                  id: String(a.id || `ASN-${instId}-${pid}`),
+                  id: safeStr(a.id, `ASN-${instId}-${pid}`),
                   instructorId: instId,
                   projectId: pid,
-                  location: String(a.location || loc || 'Kranjska Gora'),
+                  location: safeStr(a.location, loc || 'Kranjska Gora'),
                   dates: [...new Set(dates)].sort(),
                 });
               }
@@ -667,6 +709,120 @@ function mapSheetsTablesToRecords(data: {
           // Ignore malformed assignment JSON
         }
       }
+    });
+
+  const defaultProjectId = projects[0]?.id || 'PRJ-KG';
+
+  const users: UserAccount[] = (data.Uporabniki || [])
+    .filter((u) => safeStr(u.ID_Uporabnika) || safeStr(u.Ime_Priimek))
+    .map((u) => {
+      const rawPin = safeStr(u.PIN_Hash || u.PIN);
+      const rawPass = safeStr(u.Geslo_Hash);
+      const groupLevelStr = safeStr(u.Nivo_Skupine);
+      const activeStr = safeStr(u.Aktiven);
+      return {
+        id: safeStr(u.ID_Uporabnika),
+        username: safeStr(u.Uporabnisko_Ime),
+        password: '',
+        pin: '',
+        passwordHash: isHashedCredential(rawPass) ? rawPass : undefined,
+        pinHash: isHashedCredential(rawPin) ? rawPin : undefined,
+        fullName: safeStr(u.Ime_Priimek),
+        role: normalizeRole(safeStr(u.Vloga)),
+        phone: safeStr(u.Telefon),
+        currentSlope: safeStr(u.Trenutna_Proga, 'Otroški poligon'),
+        groupName: safeStr(u.Skupina),
+        groupLevel: groupLevelStr ? normalizeSkill(groupLevelStr) : undefined,
+        hourlyRateEur: u.Urna_Postavka !== '' && u.Urna_Postavka !== undefined ? Number(u.Urna_Postavka) || 25 : 25,
+        active: activeStr ? parseBoolYesNo(activeStr) : true,
+      };
+    });
+
+  const stateById = new Map<string, Record<string, unknown>>();
+  (data.Trenutno_Stanje || []).forEach((st) => {
+    const cid = safeStr(st.ID_Otroka);
+    if (cid) stateById.set(cid, st);
+  });
+
+  const children: ChildRecord[] = (data.Otroci || [])
+    .filter((c) => safeStr(c.ID_Otroka) || safeStr(c.Ime_Priimek))
+    .map((c) => {
+      const cid = safeStr(c.ID_Otroka);
+      const st = stateById.get(cid) || {};
+      const slot = normalizeScheduleSlot(c.Termin_Tip);
+      const paidRaw = safeStr(c.Placano);
+      const isPaid = paidRaw ? parseBoolYesNo(paidRaw) : true;
+      const skiPassRaw = safeStr(c.Smucarska_Karta);
+      const payMethodRaw = safeStr(c.Nacin_Placila).toUpperCase();
+      const startDate = normalizeDateIso(c.Zacetek_Datum, today);
+      const endDate = normalizeDateIso(c.Konec_Datum, startDate);
+      return migrateChild(
+        {
+          id: cid,
+          fullName: safeStr(c.Ime_Priimek),
+          age: Number(c.Starost) || 6,
+          birthDate: normalizeDateIso(c.Datum_Rojstva, ''),
+          projectId: safeStr(c.ID_Projekta || c.Projekt_ID, defaultProjectId),
+          parentName: safeStr(c.Ime_Starsa),
+          parentPhone: safeStr(c.Telefon_Starsa),
+          secondaryPhone: safeStr(c.Sekundarni_Telefon),
+          skillLevel: normalizeSkill(safeStr(c.Stopnja_Znanja)),
+          rentalEquipment: parseBoolYesNo(safeStr(c.Izposojena_Oprema)),
+          medicalNote: safeStr(c.Zdravstvena_Opomba),
+          chairliftEscort: parseBoolYesNo(safeStr(c.Spremstvo_Sedeznica)),
+          diplomaNote: safeStr(c.Opomba_Diploma),
+          groupName: safeStr(c.Skupina),
+          currentInstructorId: safeStr(st.Trenutni_Ucitelj_ID),
+          currentInstructorName: safeStr(st.Trenutni_Ucitelj_Ime),
+          status: normalizeStatus(safeStr(st.Status)),
+          slopeLocation: safeStr(st.Proga_Lokacija, 'Otroški poligon'),
+          checkInTime: safeStr(st.Cas_Prevzema),
+          checkOutTime: safeStr(st.Cas_Oddaje),
+          lastUpdated: safeStr(st.Zadnja_Sprememba),
+          startDate,
+          endDate,
+          scheduleSlot: slot,
+          startTime: normalizeTimeHHMM(c.Ura_Od, ''),
+          endTime: normalizeTimeHHMM(c.Ura_Do, ''),
+          paid: isPaid,
+          hasSkiPass: skiPassRaw ? parseBoolYesNo(skiPassRaw) : true,
+          priceEur:
+            c.Cena_EUR !== '' && c.Cena_EUR !== undefined && Number.isFinite(Number(c.Cena_EUR))
+              ? Number(c.Cena_EUR)
+              : estimateDefaultPriceEur(slot),
+          paymentMethod:
+            payMethodRaw === 'GOTOVINA' ||
+            payMethodRaw === 'KARTICA' ||
+            payMethodRaw === 'NAKAZILO' ||
+            payMethodRaw === 'NEPLACANO'
+              ? payMethodRaw
+              : isPaid
+                ? 'NAKAZILO'
+                : 'NEPLACANO',
+          paidAt: safeStr(c.Cas_Placila),
+          paidByInstructorName: safeStr(c.Pobral_Ucitelj),
+          paymentNote: safeStr(c.Opomba_Placilo),
+        },
+        defaultProjectId,
+      );
+    });
+
+  const history: AuditEvent[] = (data.Zgodovina_Dogodkov || [])
+    .filter((h) => safeStr(h.Casovni_Zig) || safeStr(h.ID_Otroka))
+    .map((h, idx) => {
+      const ts = safeStr(h.Casovni_Zig);
+      return {
+        id: safeStr(h.Client_Event_ID, `GS-${idx}-${ts}`),
+        timestamp: ts,
+        childId: safeStr(h.ID_Otroka),
+        childName: safeStr(h.Ime_Otroka),
+        fromInstructor: safeStr(h.Od_Ucitelja),
+        toInstructor: safeStr(h.K_Ucitelju),
+        triggeredBy: safeStr(h.Sprozil_Uporabnik),
+        note: safeStr(h.Opomba),
+        eventType: (safeStr(h.Tip_Dogodka) as AuditEvent['eventType']) || 'PREDAJA',
+        synced: true,
+      };
     });
 
   return { users, children, history, projects, assignments };
@@ -679,7 +835,7 @@ function formatGasError(rawError?: string, errorCode?: string): string {
   if (errorCode === 'INVALID_SECRET') {
     return 'Napačen varnostni ključ (APP_SECRET). Preverite, da se ključ ujema s ključem v Google Apps Script (Project Settings → Script Properties).';
   }
-  if (errorCode === 'UNAUTHORIZED') {
+  if (errorCode === 'UNAUTHORIZED' || errorCode === 'SESSION_EXPIRED') {
     return 'Seja je potekla ali manjka. Odjavite se in se ponovno prijavite za nadaljevanje zapisovanja v Google Sheets.';
   }
   if (errorCode === 'FORBIDDEN') {
@@ -1064,8 +1220,7 @@ export async function authenticateWithGoogleSheets(
   }
 
   const u = json.user;
-  const str = (v: unknown, fb = '') => (v !== undefined && v !== null ? String(v) : fb);
-  const serverPinHash = str(u.PIN_Hash).trim();
+  const serverPinHash = safeStr(u.PIN_Hash);
   const offlinePinHash = isHashedCredential(serverPinHash)
     ? serverPinHash
     : credentials.pin?.trim()
@@ -1076,26 +1231,26 @@ export async function authenticateWithGoogleSheets(
     : undefined;
 
   const account: UserAccount = {
-    id: str(u.id || u.ID_Uporabnika) || `USR-${Date.now()}`,
-    username: str(u.username || u.Uporabnisko_Ime) || credentials.username?.trim().toLowerCase() || '',
+    id: safeStr(u.id || u.ID_Uporabnika, `USR-${Date.now()}`),
+    username: safeStr(u.username || u.Uporabnisko_Ime, credentials.username?.trim().toLowerCase() || ''),
     password: '',
     pin: '',
     passwordHash: offlinePasswordHash,
     pinHash: offlinePinHash,
-    fullName: str(u.fullName || u.Ime_Priimek || u.username || u.Uporabnisko_Ime) || 'Uporabnik',
-    role: normalizeRole(str(u.role || u.Vloga)),
-    phone: str(u.phone || u.Telefon),
-    currentSlope: str(u.currentSlope || u.Trenutna_Proga) || 'Otroški poligon',
-    groupName: str(u.groupName || u.Skupina),
-    groupLevel: str(u.groupLevel || u.Nivo_Skupine)
-      ? normalizeSkill(str(u.groupLevel || u.Nivo_Skupine))
+    fullName: safeStr(u.fullName || u.Ime_Priimek || u.username || u.Uporabnisko_Ime, 'Uporabnik'),
+    role: normalizeRole(safeStr(u.role || u.Vloga)),
+    phone: safeStr(u.phone || u.Telefon),
+    currentSlope: safeStr(u.currentSlope || u.Trenutna_Proga, 'Otroški poligon'),
+    groupName: safeStr(u.groupName || u.Skupina),
+    groupLevel: safeStr(u.groupLevel || u.Nivo_Skupine)
+      ? normalizeSkill(safeStr(u.groupLevel || u.Nivo_Skupine))
       : undefined,
     hourlyRateEur: Number(u.hourlyRateEur ?? u.Urna_Postavka) || 25,
     active:
       typeof u.active === 'boolean'
         ? u.active
-        : u.Aktiven
-          ? parseBoolYesNo(str(u.Aktiven))
+        : safeStr(u.Aktiven)
+          ? parseBoolYesNo(safeStr(u.Aktiven))
           : true,
   };
 

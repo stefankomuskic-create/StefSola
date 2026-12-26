@@ -67,8 +67,8 @@ Julija Horvat\t7\tZačetnik\tMarko Horvat\t+38631442202\tDopoldan\t06dec\t08dec\
 Brina Kos\t9\tVzporedno\tGregor Kos\t+38651664204\tPopoldan\t06dec\t09dec\t\t120\tDA
 Maja Vidmar\t6\t\tAna Vidmar\t+38670775205\tPo urah\t06dec\t07dec\tNeznan nivo - ocena na snegu\t75\tNE`;
 
-function normalizeName(str: string): string {
-  return str
+function normalizeName(str: unknown): string {
+  return String(str ?? '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -77,8 +77,10 @@ function normalizeName(str: string): string {
     .trim();
 }
 
-function normalizePhoneDigits(phone: string): string {
-  return phone.replace(/\D/g, '').slice(-8);
+function normalizePhoneDigits(phone: unknown): string {
+  return String(phone ?? '')
+    .replace(/\D/g, '')
+    .slice(-8);
 }
 
 function splitDelimitedLine(line: string, delimiter: string): string[] {

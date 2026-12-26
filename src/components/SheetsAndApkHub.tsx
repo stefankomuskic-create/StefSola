@@ -14,6 +14,7 @@ import {
   Rocket,
   Smartphone,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { GAS_CODE_SOURCE, GOOGLE_SHEETS_SCHEMA } from '../data/gasTemplate';
 import { DICTIONARY } from '../data/i18n';
@@ -51,6 +52,7 @@ interface SheetsAndApkHubProps {
   onSaveAndTestConfig: (next: SchoolConfig) => void;
   onInitSheetTabs: (next: SchoolConfig) => Promise<void>;
   onSyncNow: () => void;
+  onClearQueue: () => void;
   onToggleProductionMode: (enabled: boolean) => void;
   onOpenAddUser: (role: UserRole) => void;
   onToggleUserActive: (user: UserAccount) => void;
@@ -76,6 +78,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   onSaveAndTestConfig,
   onInitSheetTabs,
   onSyncNow,
+  onClearQueue,
   onToggleProductionMode,
   onOpenAddUser,
   onToggleUserActive,
@@ -93,6 +96,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
   const [rescuePhone, setRescuePhone] = useState(config.rescuePhone);
   const [resortName, setResortName] = useState(config.resortName);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [confirmClearQueue, setConfirmClearQueue] = useState(false);
   const [activeTab, setActiveTab] = useState<'production' | 'connect' | 'guide' | 'schema' | 'code' | 'apk'>('production');
 
   const urlKind = useMemo(() => classifyGoogleUrl(gasUrl), [gasUrl]);
@@ -494,14 +498,59 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={onSyncNow}
-              disabled={!isEffectivelyOnline || isSyncing}
-              className="w-full min-h-[48px] rounded-xl bg-[#0B1B2B] text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-40 transition"
-            >
-              {isSyncing ? t.syncing : t.flushQueueNow}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={onSyncNow}
+                disabled={!isEffectivelyOnline || isSyncing}
+                className="w-full min-h-[48px] rounded-xl bg-[#0B1B2B] text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-40 transition"
+              >
+                {isSyncing ? t.syncing : t.flushQueueNow}
+              </button>
+
+              {queue.length > 0 && !confirmClearQueue && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearQueue(true)}
+                  disabled={isSyncing}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition disabled:opacity-40"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {lang === 'sl' ? 'Počisti čakalno vrsto' : 'Clear queue'} ({queue.length})
+                  </span>
+                </button>
+              )}
+
+              {queue.length > 0 && confirmClearQueue && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-3 space-y-2">
+                  <p className="text-xs font-semibold text-red-900 leading-relaxed">
+                    {lang === 'sl'
+                      ? `Ali ste prepričani? Odstranjenih bo ${queue.length} nesinhroniziranih zapisov iz lokalne čakalne vrste (uporabite le za zataknjene ali neveljavne dogodke).`
+                      : `Are you sure? This removes ${queue.length} unsynced item(s) from the local queue (use only for stuck or invalid events).`}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearQueue(false)}
+                      className="min-h-[38px] rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      {t.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmClearQueue(false);
+                        onClearQueue();
+                      }}
+                      className="min-h-[38px] rounded-lg bg-red-700 hover:bg-red-800 text-xs font-extrabold text-white"
+                    >
+                      {lang === 'sl' ? 'Potrdi čiščenje' : 'Confirm clear'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

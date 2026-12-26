@@ -68,6 +68,7 @@ import {
   loadDemoSession,
   loadLocalDatabase,
   loadSavedSession,
+  loadSavedSessionToken,
   loadSchoolConfig,
   logoutFromGoogleSheets,
   pushQueueToGoogleSheets,
@@ -78,6 +79,7 @@ import {
   saveLocalDatabase,
   saveSchoolConfig,
   saveSession,
+  saveSessionToken,
 } from './services/offlineStore';
 import type {
   AuditEvent,
@@ -123,8 +125,11 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
     loadDemoModeFlag() ? loadDemoSession() : loadSavedSession(),
   );
-  // Server-issued Apps Script session token — held strictly in memory (never written to localStorage)
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  // Server-issued Apps Script session token persisted with 6h TTL so page reload (F5) preserves write access
+  const [sessionToken, setSessionToken] = useState<string | null>(() => {
+    if (loadDemoModeFlag()) return null;
+    return loadSavedSession() ? loadSavedSessionToken() : null;
+  });
   const [activeSection, setActiveSection] = useState<ActiveSection>(() => {
     const session = loadDemoModeFlag() ? loadDemoSession() : loadSavedSession();
     return session?.role === 'MANAGER' ? 'manager' : 'field';
@@ -331,6 +336,22 @@ export default function App() {
 
   const isSyncingRef = useRef(false);
   const lastAutoSyncKeyRef = useRef('');
+  // Monotonic counter incremented on every local mutation so an in-flight GET sync never overwrites newer local edits
+  const localMutationVersionRef = useRef(0);
+
+  const handleSessionExpiredError = useCallback(
+    (fallbackMsg: string) => {
+      setSessionToken(null);
+      saveSessionToken(null);
+      const reLoginMsg =
+        lang === 'sl'
+          ? 'Seja je potekla ali ni veljavna. Odjavite se in se ponovno prijavite za nadaljevanje shranjevanja v Google Sheets.'
+          : 'Your session expired or is invalid. Please sign out and sign in again to continue syncing to Google Sheets.';
+      setSyncStatus({ tone: 'error', message: reLoginMsg || fallbackMsg, at: formatSlovenianTimestamp() });
+      showToast(reLoginMsg, 'error');
+    },
+    [lang, showToast],
+  );
 
   const syncWithCloud = useCallback(
     async (silent = false, configOverride?: SchoolConfig) => {
@@ -349,11 +370,16 @@ export default function App() {
       const activeConfig = configOverride ?? config;
       isSyncingRef.current = true;
       setIsSyncing(true);
+      const mutationVersionAtStart = localMutationVersionRef.current;
       try {
         const nowTs = formatSlovenianTimestamp();
         const queueSnapshot = db.queue;
         const pushRes = await pushQueueToGoogleSheets(activeConfig, queueSnapshot, sessionToken);
         if (!pushRes.ok) {
+          if (pushRes.errorCode === 'UNAUTHORIZED' || pushRes.errorCode === 'SESSION_EXPIRED') {
+            handleSessionExpiredError(pushRes.error || 'Seja je potekla.');
+            return;
+          }
           const errMsg = pushRes.error || 'Napaka sinhronizacije';
           setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
           showToast(errMsg, 'error');
@@ -365,6 +391,24 @@ export default function App() {
           if (pullRes.ok && pullRes.children && pullRes.users && pullRes.history) {
             const pushedIds = new Set(queueSnapshot.map((q) => q.id));
             setDb((prev) => {
+              const remainingQueue =
+                pushRes.skippedReadOnly || pullRes.readOnlyMode
+                  ? prev.queue
+                  : prev.queue.filter((q) => !pushedIds.has(q.id));
+
+              // Guard against sync race condition: if newer local edits happened while this GET was in flight
+              // or unsynced writes remain in the queue, do NOT clobber local state with a stale GET snapshot!
+              if (
+                localMutationVersionRef.current !== mutationVersionAtStart ||
+                remainingQueue.length > 0
+              ) {
+                return {
+                  ...prev,
+                  queue: remainingQueue,
+                  lastSyncedAt: nowTs,
+                };
+              }
+
               const prevUsersById = new Map(prev.users.map((u) => [u.id, u]));
               const mergedUsers =
                 pullRes.users!.length > 0
@@ -396,10 +440,7 @@ export default function App() {
                     ? pullRes.assignments
                     : prev.assignments,
                 substitutions: prev.substitutions,
-                queue:
-                  pushRes.skippedReadOnly || pullRes.readOnlyMode
-                    ? prev.queue
-                    : prev.queue.filter((q) => !pushedIds.has(q.id)),
+                queue: remainingQueue,
                 lastSyncedAt: nowTs,
               };
             });
@@ -445,7 +486,17 @@ export default function App() {
         setIsSyncing(false);
       }
     },
-    [config, db.queue, isDemoMode, isEffectivelyOnline, lang, sessionToken, showToast, t.syncedSuccessToast],
+    [
+      config,
+      db.queue,
+      handleSessionExpiredError,
+      isDemoMode,
+      isEffectivelyOnline,
+      lang,
+      sessionToken,
+      showToast,
+      t.syncedSuccessToast,
+    ],
   );
 
   // Auto-flush offline queue once per unique batch when online (prevents infinite error retry loop)
@@ -470,6 +521,7 @@ export default function App() {
       queueItemFactory: (eventId: string, ts: string) => OfflineQueueItem,
       onlineSuccessMsg: string,
     ) => {
+      localMutationVersionRef.current += 1;
       const eventId = `evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const ts = formatSlovenianTimestamp();
       const qItem = queueItemFactory(eventId, ts);
@@ -514,6 +566,9 @@ export default function App() {
       void logoutFromGoogleSheets(config, sessionToken);
     }
     setSessionToken(null);
+    if (!isDemoMode) {
+      saveSessionToken(null);
+    }
     setCurrentUser(null);
     if (isDemoMode) {
       saveDemoSession(null);
@@ -562,6 +617,7 @@ export default function App() {
     const realSession = loadSavedSession();
     setDb(realDb);
     setCurrentUser(realSession);
+    setSessionToken(realSession ? loadSavedSessionToken() : null);
     setSyncStatus(null);
     lastAutoSyncKeyRef.current = '';
     setActiveSection(realSession?.role === 'MANAGER' ? 'manager' : 'field');
@@ -1588,6 +1644,10 @@ export default function App() {
 
       const pushRes = await pushQueueToGoogleSheets(config, userEvents, sessionToken);
       if (!pushRes.ok) {
+        if (pushRes.errorCode === 'UNAUTHORIZED' || pushRes.errorCode === 'SESSION_EXPIRED') {
+          handleSessionExpiredError(pushRes.error || 'Seja je potekla.');
+          return;
+        }
         const errMsg = pushRes.error || 'Zapis uporabnikov v Google Sheets ni uspel.';
         setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
         showToast(errMsg, 'error');
@@ -1618,7 +1678,7 @@ export default function App() {
       isSyncingRef.current = false;
       setIsSyncing(false);
     }
-  }, [config, db.users, isDemoMode, isEffectivelyOnline, lang, sessionToken, showToast]);
+  }, [config, db.users, handleSessionExpiredError, isDemoMode, isEffectivelyOnline, lang, sessionToken, showToast]);
 
   const handleToggleProductionMode = (enabled: boolean) => {
     const nextConfig: SchoolConfig = { ...config, productionMode: enabled };
@@ -1699,6 +1759,7 @@ export default function App() {
       payload: { project: initialProject, timestamp: ts },
     };
 
+    localMutationVersionRef.current += 1;
     // Prevent the auto-sync effect from racing with our direct push below
     if (nextConfig.gasWebAppUrl.trim() && isEffectivelyOnline) {
       lastAutoSyncKeyRef.current = `${queueItem.id},${projectQueueItem.id}`;
@@ -1723,19 +1784,23 @@ export default function App() {
       isSyncingRef.current = true;
       setIsSyncing(true);
       try {
-        const pushRes = await pushQueueToGoogleSheets(nextConfig, [queueItem], sessionToken);
+        // Push bootstrap admin + initial project together in one atomic batch_sync (supported by Code.gs bootstrap mode)
+        const pushRes = await pushQueueToGoogleSheets(
+          nextConfig,
+          [queueItem, projectQueueItem],
+          sessionToken,
+        );
         if (pushRes.ok && !pushRes.skippedReadOnly) {
-          // Immediately obtain a server-side session token for the newly bootstrapped admin
+          // Immediately obtain and persist a server-side session token for the newly bootstrapped admin
           const authRes = await authenticateWithGoogleSheets(nextConfig, {
             username: payload.adminUsername,
             password: payload.adminPassword,
           });
-          const activeToken = authRes.ok && authRes.sessionToken ? authRes.sessionToken : sessionToken;
           if (authRes.ok && authRes.sessionToken) {
             setSessionToken(authRes.sessionToken);
+            saveSessionToken(authRes.sessionToken);
           }
-          const projRes = await pushQueueToGoogleSheets(nextConfig, [projectQueueItem], activeToken);
-          const syncedIds = new Set([queueItem.id, ...(projRes.ok ? [projectQueueItem.id] : [])]);
+          const syncedIds = new Set([queueItem.id, projectQueueItem.id]);
           const okMsg =
             lang === 'sl'
               ? `Produkcijska baza pripravljena in administrator ${adminUser.fullName} varno zapisan v Google Sheets!`
@@ -1776,6 +1841,7 @@ export default function App() {
       if (res.ok && res.user) {
         if (res.sessionToken) {
           setSessionToken(res.sessionToken);
+          saveSessionToken(res.sessionToken);
         }
         setDb((prev) => {
           const exists = prev.users.some((u) => u.id === res.user!.id);
@@ -2297,6 +2363,85 @@ export default function App() {
     void syncWithCloud(false, next);
   };
 
+  const handleClearQueue = useCallback(() => {
+    localMutationVersionRef.current += 1;
+    lastAutoSyncKeyRef.current = '';
+    setDb((prev) => ({ ...prev, queue: [] }));
+    const msg =
+      lang === 'sl'
+        ? 'Lokalna čakalna vrsta je bila počiščena.'
+        : 'Local sync queue has been cleared.';
+    setSyncStatus({ tone: 'ok', message: msg, at: formatSlovenianTimestamp() });
+    showToast(msg, 'ok');
+  }, [lang, showToast]);
+
+  const handleSaveLoginConnectionConfig = useCallback(
+    async (nextConn: { gasWebAppUrl: string; appSecret: string }) => {
+      const nextConfig: SchoolConfig = {
+        ...config,
+        gasWebAppUrl: nextConn.gasWebAppUrl.trim(),
+        appSecret: nextConn.appSecret.trim(),
+        productionMode: nextConn.gasWebAppUrl.trim() ? true : config.productionMode,
+      };
+      setConfig(nextConfig);
+      saveSchoolConfig(nextConfig);
+
+      if (!nextConfig.gasWebAppUrl) {
+        return {
+          ok: true,
+          message:
+            lang === 'sl'
+              ? 'Povezava z Google Sheets je odstranjena (lokalni način).'
+              : 'Google Sheets connection cleared (local mode).',
+        };
+      }
+
+      if (!isEffectivelyOnline) {
+        return {
+          ok: true,
+          message:
+            lang === 'sl'
+              ? 'Nastavitve so shranjene. Naprava je brez povezave — ko bo signal, kliknite Osveži uporabnike.'
+              : 'Settings saved. Device is offline — tap Refresh users once back online.',
+        };
+      }
+
+      const pullRes = await fetchFromGoogleSheets(nextConfig);
+      if (pullRes.ok && pullRes.users && pullRes.children && pullRes.history) {
+        const nowTs = formatSlovenianTimestamp();
+        setDb((prev) => ({
+          ...prev,
+          users: pullRes.users!.length > 0 ? pullRes.users! : prev.users,
+          children: pullRes.children!.length > 0 ? pullRes.children! : prev.children,
+          history: pullRes.history!.length > 0 ? pullRes.history! : prev.history,
+          projects:
+            pullRes.projects && pullRes.projects.length > 0 ? pullRes.projects : prev.projects,
+          assignments:
+            pullRes.assignments && pullRes.assignments.length > 0
+              ? pullRes.assignments
+              : prev.assignments,
+          lastSyncedAt: nowTs,
+        }));
+        const okMsg =
+          lang === 'sl'
+            ? `Povezano! Naloženih ${pullRes.users.length} uporabnikov. Zdaj se lahko prijavite.`
+            : `Connected! Loaded ${pullRes.users.length} user(s). You can sign in now.`;
+        setSyncStatus({ tone: 'ok', message: okMsg, at: nowTs });
+        return { ok: true, message: okMsg };
+      }
+
+      return {
+        ok: false,
+        message:
+          pullRes.error ||
+          (lang === 'sl'
+            ? 'Povezava ni uspela. Preverite URL (/exec) in APP_SECRET.'
+            : 'Connection failed. Check your /exec URL and APP_SECRET.'),
+      };
+    },
+    [config, isEffectivelyOnline, lang],
+  );
+
   const handleInitSheetTabs = async (next: SchoolConfig) => {
     setConfig(next);
     saveSchoolConfig(next);
@@ -2701,6 +2846,7 @@ export default function App() {
         onToggleLang={() => setLang((l) => (l === 'sl' ? 'en' : 'sl'))}
         onLogin={handleLogin}
         onSyncUsers={() => syncWithCloud(false)}
+        onSaveConnectionConfig={handleSaveLoginConnectionConfig}
         onCloudAuthenticate={handleCloudAuthenticate}
         onEnterDemoMode={() => handleEnterDemoMode(true)}
         onExitDemoMode={handleExitDemoMode}
@@ -3401,6 +3547,7 @@ export default function App() {
               onSaveAndTestConfig={handleSaveAndTestConfig}
               onInitSheetTabs={handleInitSheetTabs}
               onSyncNow={() => syncWithCloud(false)}
+              onClearQueue={handleClearQueue}
               onToggleProductionMode={handleToggleProductionMode}
               onOpenAddUser={(role) => {
                 setAddUserDefaultRole(role);

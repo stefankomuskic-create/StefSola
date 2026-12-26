@@ -1,13 +1,44 @@
 import type { AttendanceStatus, Language, ScheduleSlot, SkillLevel } from '../types/skiSchool';
 
 export const SKI_SLOPES = [
+  // Splošno / Baza
   'Otroški poligon',
-  'Mojca 1',
-  'Kekec',
-  'Dolga njiva',
-  'Vitranc 1',
-  'Podkoren',
   'Koča / Odmor za čaj',
+  'Recepcija / Baza',
+  // Kranjska Gora
+  'Mojca 1 (Kranjska Gora)',
+  'Mojca 2 (Kranjska Gora)',
+  'Kekec (Kranjska Gora)',
+  'Dolga njiva (Kranjska Gora)',
+  'Vitranc 1 (Kranjska Gora)',
+  'Podkoren (Kranjska Gora)',
+  // Krvavec
+  'Gospinca (Krvavec)',
+  'Tiha dolina (Krvavec)',
+  'Križišče (Krvavec)',
+  'Zvoh (Krvavec)',
+  // Golte
+  'Morava (Golte)',
+  'Medvedjak (Golte)',
+  'Stari stani (Golte)',
+  // Rogla
+  'Uniorček (Rogla)',
+  'Mašinžaga (Rogla)',
+  'Planja (Rogla)',
+  'Jurgovo (Rogla)',
+  // Vogel
+  'Storeč (Vogel)',
+  'Orlove glave (Vogel)',
+  'Brunarica (Vogel)',
+  // Mariborsko Pohorje
+  'Bellevue (Mariborsko Pohorje)',
+  'Areh (Mariborsko Pohorje)',
+  'Bolfenk (Mariborsko Pohorje)',
+  // Cerkno & Kope
+  'Počivalo (Cerkno)',
+  'Grič (Cerkno)',
+  'Pungart (Kope)',
+  'Kaštivnik (Kope)',
 ] as const;
 
 export const SCHEDULE_SLOT_PRESETS: Record<

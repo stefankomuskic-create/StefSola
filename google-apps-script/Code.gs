@@ -249,6 +249,85 @@ function authorizeAction_(ss, action, payload, session) {
   return { ok: true };
 }
 
+function cleanSheetError_(val) {
+  if (val === null || val === undefined) return '';
+  let str = String(val);
+  if (str.length > 0 && str.charAt(0) === "'") {
+    str = str.slice(1);
+  }
+  const trimmed = str.trim();
+  if (/^#(ERROR!|NAME\?|VALUE!|REF!|N\/A|DIV\/0!|NUM!)$/i.test(trimmed)) {
+    return '';
+  }
+  return str;
+}
+
+function safeSheetText_(val, forcePlainText) {
+  const str = cleanSheetError_(val);
+  if (!str) return '';
+  if (forcePlainText || /^\s*[=+\-@\t\r]/.test(str)) {
+    return "'" + str;
+  }
+  return str;
+}
+
+function formatDateCell_(val, tz) {
+  const zone = tz || 'Europe/Ljubljana';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, zone, 'yyyy-MM-dd');
+  }
+  const str = cleanSheetError_(val).trim();
+  if (!str) return '';
+  const isoMatch = str.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch) return isoMatch[1];
+  return str;
+}
+
+function formatTimeCell_(val, tz) {
+  const zone = tz || 'Europe/Ljubljana';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, zone, 'HH:mm');
+  }
+  const str = cleanSheetError_(val).trim();
+  if (!str) return '';
+  const timeMatch = str.match(/(?:^|[ T])(\d{1,2}):(\d{2})/);
+  if (timeMatch) {
+    const hh = timeMatch[1].length === 1 ? '0' + timeMatch[1] : timeMatch[1];
+    return hh + ':' + timeMatch[2];
+  }
+  return str;
+}
+
+function formatTimestampCell_(val, tz) {
+  const zone = tz || 'Europe/Ljubljana';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, zone, 'yyyy-MM-dd HH:mm:ss');
+  }
+  return cleanSheetError_(val).trim();
+}
+
+function safeDateText_(val, tz) {
+  const formatted = formatDateCell_(val, tz);
+  return formatted ? "'" + formatted : '';
+}
+
+function safeTimeText_(val, tz) {
+  const formatted = formatTimeCell_(val, tz);
+  return formatted ? "'" + formatted : '';
+}
+
+function formatPlainTextCols_(sheet, colIndices) {
+  if (!sheet || !colIndices || colIndices.length === 0) return;
+  const maxRows = Math.max(sheet.getMaxRows(), 2);
+  const numRows = maxRows - 1;
+  for (let i = 0; i < colIndices.length; i++) {
+    const col = colIndices[i];
+    if (col <= sheet.getMaxColumns()) {
+      sheet.getRange(2, col, numRows, 1).setNumberFormat('@');
+    }
+  }
+}
+
 function ensureSchema_(ss) {
   const specs = {};
   specs[SHEET_NAMES.OTROCI] = [
@@ -258,6 +337,7 @@ function ensureSchema_(ss) {
     'Zacetek_Datum', 'Konec_Datum', 'Termin_Tip', 'Ura_Od', 'Ura_Do',
     'Placano', 'Smucarska_Karta', 'Cena_EUR', 'Nacin_Placila',
     'Pobral_Ucitelj', 'Cas_Placila', 'Opomba_Placilo',
+    'ID_Projekta', 'Datum_Rojstva',
   ];
   specs[SHEET_NAMES.UPORABNIKI] = [
     'ID_Uporabnika', 'Uporabnisko_Ime', 'Geslo', 'PIN', 'Ime_Priimek',
@@ -277,11 +357,18 @@ function ensureSchema_(ss) {
     'Opombe', 'Razpored_JSON', 'Zadnja_Sprememba',
   ];
 
+  const plainTextColsBySheet = {};
+  plainTextColsBySheet[SHEET_NAMES.OTROCI] = [5, 6, 13, 14, 16, 17, 25, 26];
+  plainTextColsBySheet[SHEET_NAMES.UPORABNIKI] = [7];
+  plainTextColsBySheet[SHEET_NAMES.PROJEKTI] = [4, 5];
+
   Object.keys(specs).forEach(function (name) {
     let sheet = ss.getSheetByName(name);
     const headers = specs[name];
+    let schemaChanged = false;
     if (!sheet) {
       sheet = ss.insertSheet(name);
+      schemaChanged = true;
     }
     if (sheet.getLastRow() === 0) {
       sheet.appendRow(headers);
@@ -291,8 +378,9 @@ function ensureSchema_(ss) {
         .setBackground('#0B1B2B')
         .setFontColor('#FFFFFF');
       sheet.setFrozenRows(1);
+      schemaChanged = true;
     } else if (sheet.getLastColumn() < headers.length) {
-      // Če obstoječi zavihek Otroci (npr. iz starejše verzije) nima vseh 24 stolpcev, dopolni manjkajoče glave
+      // Nedestruktivno dopolni manjkajoče glave (npr. prehod iz 24 na 26 stolpcev v Otroci brez izgube vrstic)
       const existingCols = sheet.getLastColumn();
       const missing = headers.slice(existingCols);
       if (missing.length > 0) {
@@ -302,17 +390,44 @@ function ensureSchema_(ss) {
           .setFontWeight('bold')
           .setBackground('#0B1B2B')
           .setFontColor('#FFFFFF');
+        schemaChanged = true;
       }
+    }
+    if (schemaChanged && plainTextColsBySheet[name]) {
+      formatPlainTextCols_(sheet, plainTextColsBySheet[name]);
     }
   });
 }
 
-function sheetToObjects_(sheet) {
+const DATE_COL_NAMES_ = {
+  Zacetek_Datum: true,
+  Konec_Datum: true,
+  Datum_Rojstva: true,
+};
+const TIME_COL_NAMES_ = {
+  Ura_Od: true,
+  Ura_Do: true,
+};
+const TIMESTAMP_COL_NAMES_ = {
+  Cas_Prevzema: true,
+  Cas_Oddaje: true,
+  Zadnja_Sprememba: true,
+  Casovni_Zig: true,
+  Cas_Placila: true,
+};
+const NUMERIC_COL_NAMES_ = {
+  Starost: true,
+  Cena_EUR: true,
+  Urna_Postavka: true,
+};
+
+function sheetToObjects_(sheet, tz) {
   if (!sheet) return [];
   const data = sheet.getDataRange().getValues();
   if (data.length < 2) return [];
+  const zone = tz || (sheet.getParent && sheet.getParent().getSpreadsheetTimeZone()) || 'Europe/Ljubljana';
   const headers = data[0].map(function (h) {
-    return String(h).trim();
+    return String(h || '').trim();
   });
   const rows = [];
   for (let i = 1; i < data.length; i++) {
@@ -326,10 +441,26 @@ function sheetToObjects_(sheet) {
     }
     const obj = {};
     for (let j = 0; j < headers.length; j++) {
-      obj[headers[j]] =
-        row[j] instanceof Date
-          ? Utilities.formatDate(row[j], 'Europe/Ljubljana', 'yyyy-MM-dd HH:mm:ss')
-          : row[j];
+      const header = headers[j];
+      if (!header) continue;
+      const cell = row[j];
+      if (DATE_COL_NAMES_[header]) {
+        obj[header] = formatDateCell_(cell, zone);
+      } else if (TIME_COL_NAMES_[header]) {
+        obj[header] = formatTimeCell_(cell, zone);
+      } else if (TIMESTAMP_COL_NAMES_[header]) {
+        obj[header] = formatTimestampCell_(cell, zone);
+      } else if (NUMERIC_COL_NAMES_[header]) {
+        if (cell === '' || cell === null || cell === undefined) {
+          obj[header] = '';
+        } else {
+          const num = Number(cell);
+          obj[header] = isNaN(num) ? '' : num;
+        }
+      } else {
+        // Vsako besedilno/telefonsko/ID polje strogo vrnemo kot niz (nikoli številko ali #ERROR!)
+        obj[header] = cleanSheetError_(cell);
+      }
     }
     rows.push(obj);
   }
@@ -397,59 +528,77 @@ function toDaNe_(val, fallback) {
   return 'NE';
 }
 
-function buildChildRow24_(c, existingRow) {
+function buildChildRow26_(c, existingRow, tz) {
   const ex = existingRow || [];
   const has = function (k) {
     return c && c[k] !== undefined && c[k] !== null;
   };
   const pickStr = function (k, idx, defVal) {
-    if (has(k)) return String(c[k]);
-    return ex[idx] !== undefined && ex[idx] !== '' ? String(ex[idx]) : defVal;
+    if (has(k)) return cleanSheetError_(c[k]);
+    return ex[idx] !== undefined && ex[idx] !== '' ? cleanSheetError_(ex[idx]) : defVal;
+  };
+  const pickDate = function (k, idx, defVal) {
+    if (has(k)) return safeDateText_(c[k], tz);
+    return ex[idx] !== undefined && ex[idx] !== '' ? safeDateText_(ex[idx], tz) : defVal;
+  };
+  const pickTime = function (k, idx, defVal) {
+    if (has(k)) return safeTimeText_(c[k], tz);
+    return ex[idx] !== undefined && ex[idx] !== '' ? safeTimeText_(ex[idx], tz) : safeTimeText_(defVal, tz);
   };
   const pickNum = function (k, idx, defVal) {
     if (has(k) && c[k] !== '') {
       const n = Number(c[k]);
       return isNaN(n) ? defVal : n;
     }
-    return ex[idx] !== undefined && ex[idx] !== '' ? Number(ex[idx]) : defVal;
+    if (ex[idx] !== undefined && ex[idx] !== '') {
+      const n = Number(ex[idx]);
+      return isNaN(n) ? defVal : n;
+    }
+    return defVal;
   };
   const pickDaNe = function (k, idx, defVal) {
     if (has(k)) return toDaNe_(c[k], defVal);
-    return ex[idx] !== undefined && ex[idx] !== '' ? String(ex[idx]) : defVal;
+    return ex[idx] !== undefined && ex[idx] !== '' ? cleanSheetError_(ex[idx]) : defVal;
   };
 
   const paidStr = pickDaNe('paid', 17, 'NE');
-  const existingPayMethod = ex[20] !== undefined && ex[20] !== '' ? String(ex[20]) : '';
+  const existingPayMethod = ex[20] !== undefined && ex[20] !== '' ? cleanSheetError_(ex[20]) : '';
   const payMethod = has('paymentMethod')
-    ? String(c.paymentMethod)
+    ? cleanSheetError_(c.paymentMethod)
     : existingPayMethod || (paidStr === 'DA' ? 'NAKAZILO' : 'NEPLACANO');
 
   return [
-    String(c.id || ex[0] || ''),
-    pickStr('fullName', 1, ''),
+    safeSheetText_(c.id || ex[0] || '', false),
+    safeSheetText_(pickStr('fullName', 1, ''), false),
     pickNum('age', 2, 7),
-    pickStr('parentName', 3, ''),
-    pickStr('parentPhone', 4, ''),
-    pickStr('secondaryPhone', 5, ''),
-    pickStr('skillLevel', 6, 'Neznan'),
-    pickDaNe('rentalEquipment', 7, 'NE'),
-    pickStr('medicalNote', 8, ''),
-    pickDaNe('chairliftEscort', 9, 'NE'),
-    pickStr('diplomaNote', 10, ''),
-    pickStr('groupName', 11, ''),
-    pickStr('startDate', 12, ''),
-    pickStr('endDate', 13, ''),
-    pickStr('scheduleSlot', 14, 'CEL_DAN'),
-    pickStr('startTime', 15, '09:00'),
-    pickStr('endTime', 16, '15:00'),
+    safeSheetText_(pickStr('parentName', 3, ''), false),
+    safeSheetText_(pickStr('parentPhone', 4, ''), true),
+    safeSheetText_(pickStr('secondaryPhone', 5, ''), true),
+    safeSheetText_(pickStr('skillLevel', 6, 'Neznan'), false),
+    paidOrBool_(pickDaNe('rentalEquipment', 7, 'NE')),
+    safeSheetText_(pickStr('medicalNote', 8, ''), false),
+    paidOrBool_(pickDaNe('chairliftEscort', 9, 'NE')),
+    safeSheetText_(pickStr('diplomaNote', 10, ''), false),
+    safeSheetText_(pickStr('groupName', 11, ''), false),
+    pickDate('startDate', 12, ''),
+    pickDate('endDate', 13, ''),
+    safeSheetText_(pickStr('scheduleSlot', 14, 'CEL_DAN'), false),
+    pickTime('startTime', 15, '09:00'),
+    pickTime('endTime', 16, '15:00'),
     paidStr,
-    pickDaNe('hasSkiPass', 18, 'NE'),
+    paidOrBool_(pickDaNe('hasSkiPass', 18, 'NE')),
     pickNum('priceEur', 19, 0),
-    payMethod,
-    pickStr('paidByInstructorName', 21, ''),
-    pickStr('paidAt', 22, ''),
-    pickStr('paymentNote', 23, ''),
+    safeSheetText_(payMethod, false),
+    safeSheetText_(pickStr('paidByInstructorName', 21, ''), false),
+    safeSheetText_(pickStr('paidAt', 22, ''), false),
+    safeSheetText_(pickStr('paymentNote', 23, ''), false),
+    safeSheetText_(pickStr('projectId', 24, ''), false),
+    pickDate('birthDate', 25, ''),
   ];
+}
+
+function paidOrBool_(val) {
+  return String(val || 'NE').toUpperCase() === 'DA' ? 'DA' : 'NE';
 }
 
 function syncChildStateRow_(stateSheet, childId, opts, timestamp) {
@@ -505,9 +654,12 @@ function doGet(e) {
 
     if (action === 'init') {
       ensureSchema_(ss);
+      formatPlainTextCols_(ss.getSheetByName(SHEET_NAMES.OTROCI), [5, 6, 13, 14, 16, 17, 25, 26]);
+      formatPlainTextCols_(ss.getSheetByName(SHEET_NAMES.UPORABNIKI), [7]);
+      formatPlainTextCols_(ss.getSheetByName(SHEET_NAMES.PROJEKTI), [4, 5]);
       return jsonOut_({
         ok: true,
-        message: 'Vsi 5 zavihkov (Otroci, Uporabniki, Trenutno_Stanje, Zgodovina_Dogodkov, Projekti) so pripravljeni.',
+        message: 'Vsi 5 zavihkov (Otroci [26 stolpcev], Uporabniki, Trenutno_Stanje, Zgodovina_Dogodkov, Projekti) so pripravljeni.',
         spreadsheetUrl: ss.getUrl(),
         tabs: Object.keys(SHEET_NAMES).map(function (k) {
           return SHEET_NAMES[k];
@@ -516,27 +668,28 @@ function doGet(e) {
     }
 
     ensureSchema_(ss);
+    const tz = ss.getSpreadsheetTimeZone() || 'Europe/Ljubljana';
 
     // Nikoli ne vračamo gesel ali PIN kod v odzivu za sinhronizacijo!
-    const safeUsers = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.UPORABNIKI)).map(function (u) {
+    const safeUsers = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.UPORABNIKI), tz).map(function (u) {
       return {
-        ID_Uporabnika: u.ID_Uporabnika,
-        Uporabnisko_Ime: u.Uporabnisko_Ime,
-        Ime_Priimek: u.Ime_Priimek,
-        Vloga: u.Vloga,
-        Telefon: u.Telefon,
-        Trenutna_Proga: u.Trenutna_Proga,
-        Skupina: u.Skupina,
-        Nivo_Skupine: u.Nivo_Skupine,
+        ID_Uporabnika: cleanSheetError_(u.ID_Uporabnika),
+        Uporabnisko_Ime: cleanSheetError_(u.Uporabnisko_Ime),
+        Ime_Priimek: cleanSheetError_(u.Ime_Priimek),
+        Vloga: cleanSheetError_(u.Vloga),
+        Telefon: cleanSheetError_(u.Telefon),
+        Trenutna_Proga: cleanSheetError_(u.Trenutna_Proga),
+        Skupina: cleanSheetError_(u.Skupina),
+        Nivo_Skupine: cleanSheetError_(u.Nivo_Skupine),
         Urna_Postavka: u.Urna_Postavka,
-        Aktiven: u.Aktiven,
+        Aktiven: cleanSheetError_(u.Aktiven),
       };
     });
 
-    const otrociRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.OTROCI));
-    const stanjeRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.TRENUTNO_STANJE));
-    const zgodovinaRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.ZGODOVINA)).slice(-400).reverse();
-    const projektiRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.PROJEKTI));
+    const otrociRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.OTROCI), tz);
+    const stanjeRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.TRENUTNO_STANJE), tz);
+    const zgodovinaRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.ZGODOVINA), tz).slice(-400).reverse();
+    const projektiRows = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.PROJEKTI), tz);
 
     return jsonOut_({
       ok: true,
@@ -580,8 +733,9 @@ function doPost(e) {
     }
 
     // Prijava uporabnika (preveri geslo ali PIN v zavihku Uporabniki in izda žeton seje)
+    const tz = ss.getSpreadsheetTimeZone() || 'Europe/Ljubljana';
     if (body.action === 'login') {
-      const users = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.UPORABNIKI));
+      const users = sheetToObjects_(ss.getSheetByName(SHEET_NAMES.UPORABNIKI), tz);
       const pin = String(body.pin || '').trim();
       const username = String(body.username || '').trim().toLowerCase();
       const password = String(body.password || '').trim();
@@ -604,14 +758,14 @@ function doPost(e) {
       }
 
       const userDto = {
-        id: String(matched.ID_Uporabnika),
-        username: String(matched.Uporabnisko_Ime),
-        fullName: String(matched.Ime_Priimek),
+        id: cleanSheetError_(matched.ID_Uporabnika),
+        username: cleanSheetError_(matched.Uporabnisko_Ime),
+        fullName: cleanSheetError_(matched.Ime_Priimek),
         role: String(matched.Vloga || 'UCITELJ').toUpperCase() === 'MANAGER' ? 'MANAGER' : 'UCITELJ',
-        phone: String(matched.Telefon || ''),
-        currentSlope: String(matched.Trenutna_Proga || 'Mojca 1'),
-        groupName: String(matched.Skupina || ''),
-        groupLevel: String(matched.Nivo_Skupine || ''),
+        phone: cleanSheetError_(matched.Telefon),
+        currentSlope: cleanSheetError_(matched.Trenutna_Proga) || 'Mojca 1',
+        groupName: cleanSheetError_(matched.Skupina),
+        groupLevel: cleanSheetError_(matched.Nivo_Skupine),
         hourlyRateEur: Number(matched.Urna_Postavka) || 25,
         active: true,
       };
@@ -638,13 +792,26 @@ function doPost(e) {
         ? body.events
         : [{ id: body.eventId || body.clientEventId || '', action: body.action, payload: body.payload || body }];
 
-    // Pred obdelavo preverimo pooblastila za vse dogodke v seriji
+    // Pred obdelavo preverimo pooblastila za vse dogodke v seriji.
+    // Pri prvem zagonu prazne produkcijske baze (0 aktivnih administratorjev), ko prvi dogodek v seriji ustvari
+    // administratorja (bootstrap), začasno odobrimo nadaljnje dogodke v isti seriji (npr. začetni projekt).
+    let effectiveSession = session;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       const evPayload = ev.payload || ev;
-      const authCheck = authorizeAction_(ss, ev.action, evPayload, session);
+      const authCheck = authorizeAction_(ss, ev.action, evPayload, effectiveSession);
       if (!authCheck.ok) {
         return jsonOut_(authCheck);
+      }
+      if (authCheck.bootstrap && !effectiveSession) {
+        const bUser = (evPayload && evPayload.user) || evPayload || {};
+        effectiveSession = {
+          userId: String(bUser.id || 'BOOTSTRAP'),
+          username: String(bUser.username || 'admin'),
+          role: 'MANAGER',
+          fullName: String(bUser.fullName || 'Admin'),
+          bootstrap: true,
+        };
       }
     }
 
@@ -653,7 +820,7 @@ function doPost(e) {
       const ev = events[i];
       const evPayload = ev.payload || ev;
       const evId = ev.id || ev.clientEventId || '';
-      results.push(processEvent_(ss, ev.action, evPayload, evId, dedupeSet, session));
+      results.push(processEvent_(ss, ev.action, evPayload, evId, dedupeSet, effectiveSession, tz));
     }
 
     return jsonOut_({ ok: true, processed: results.length, results: results, syncedAt: nowSl_() });
@@ -670,14 +837,15 @@ function doPost(e) {
   }
 }
 
-function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
+function processEvent_(ss, action, payload, clientEventId, dedupeSet, session, tz) {
+  const zone = tz || ss.getSpreadsheetTimeZone() || 'Europe/Ljubljana';
   const childrenSheet = ss.getSheetByName(SHEET_NAMES.OTROCI);
   const stateSheet = ss.getSheetByName(SHEET_NAMES.TRENUTNO_STANJE);
   const historySheet = ss.getSheetByName(SHEET_NAMES.ZGODOVINA);
   const usersSheet = ss.getSheetByName(SHEET_NAMES.UPORABNIKI);
   const projectsSheet = ss.getSheetByName(SHEET_NAMES.PROJEKTI);
   const timestamp = payload.timestamp || nowSl_();
-  const actorName = String(payload.triggeredBy || (session && session.fullName) || 'Sistem');
+  const actorName = cleanSheetError_(payload.triggeredBy || (session && session.fullName) || 'Sistem');
 
   if (clientEventId && isDuplicateEvent_(historySheet, clientEventId, dedupeSet)) {
     return { skipped: true, reason: 'duplicate', clientEventId: clientEventId };
@@ -689,29 +857,29 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
       : payload.childId
         ? [payload.childId]
         : [];
-    const toId = String(payload.toInstructorId || '');
-    const toName = String(payload.toInstructorName || '');
-    const slope = String(payload.slope || '');
-    const fromName = String(payload.fromInstructorName || 'Nerazporejeno');
-    const note = String(payload.note || '');
+    const toId = safeSheetText_(payload.toInstructorId || '', false);
+    const toName = safeSheetText_(payload.toInstructorName || '', false);
+    const slope = safeSheetText_(payload.slope || '', false);
+    const fromName = safeSheetText_(payload.fromInstructorName || 'Nerazporejeno', false);
+    const note = safeSheetText_(payload.note || '', false);
 
     childIds.forEach(function (cid, idx) {
       const rowIdx = findRowIndexByFirstCol_(stateSheet, cid);
-      let childName = String(payload.childName || cid);
+      let childName = cleanSheetError_(payload.childName || cid);
       if (rowIdx > 0) {
-        childName = String(stateSheet.getRange(rowIdx, 2).getValue() || childName);
+        childName = cleanSheetError_(stateSheet.getRange(rowIdx, 2).getValue()) || childName;
         stateSheet.getRange(rowIdx, 3).setValue(toId);
         stateSheet.getRange(rowIdx, 4).setValue(toName);
         if (slope) stateSheet.getRange(rowIdx, 6).setValue(slope);
         stateSheet.getRange(rowIdx, 9).setValue(timestamp);
       } else {
-        stateSheet.appendRow([cid, childName, toId, toName, 'Prijavljen', slope, '', '', timestamp]);
+        stateSheet.appendRow([cid, safeSheetText_(childName, false), toId, toName, 'Prijavljen', slope, '', '', timestamp]);
       }
 
       const evKey = clientEventId ? clientEventId + '_' + idx : '';
       appendHistoryRow_(
         historySheet,
-        [timestamp, cid, childName, fromName, toName, actorName, note, 'PREDAJA', evKey],
+        [timestamp, cid, safeSheetText_(childName, false), fromName, toName, safeSheetText_(actorName, false), note, 'PREDAJA', evKey],
         dedupeSet,
       );
     });
@@ -768,27 +936,33 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
     const cid = String(payload.childId || '');
     const rowIdx = findRowIndexByFirstCol_(childrenSheet, cid);
     if (rowIdx > 0) {
-      if (payload.skillLevel !== undefined) childrenSheet.getRange(rowIdx, 7).setValue(payload.skillLevel);
+      if (payload.skillLevel !== undefined) {
+        childrenSheet.getRange(rowIdx, 7).setValue(safeSheetText_(payload.skillLevel, false));
+      }
       if (payload.rentalEquipment !== undefined) {
         childrenSheet.getRange(rowIdx, 8).setValue(toDaNe_(payload.rentalEquipment, 'NE'));
       }
-      if (payload.medicalNote !== undefined) childrenSheet.getRange(rowIdx, 9).setValue(payload.medicalNote);
+      if (payload.medicalNote !== undefined) {
+        childrenSheet.getRange(rowIdx, 9).setValue(safeSheetText_(payload.medicalNote, false));
+      }
       if (payload.chairliftEscort !== undefined) {
         childrenSheet.getRange(rowIdx, 10).setValue(toDaNe_(payload.chairliftEscort, 'NE'));
       }
-      if (payload.diplomaNote !== undefined) childrenSheet.getRange(rowIdx, 11).setValue(payload.diplomaNote);
+      if (payload.diplomaNote !== undefined) {
+        childrenSheet.getRange(rowIdx, 11).setValue(safeSheetText_(payload.diplomaNote, false));
+      }
     }
-    const cName = rowIdx > 0 ? String(childrenSheet.getRange(rowIdx, 2).getValue() || cid) : cid;
+    const cName = rowIdx > 0 ? cleanSheetError_(childrenSheet.getRange(rowIdx, 2).getValue()) || cid : cid;
     appendHistoryRow_(
       historySheet,
       [
         timestamp,
         cid,
-        cName,
-        actorName,
-        actorName,
-        actorName,
-        String(payload.note || 'Posodobitev napredka/opreme'),
+        safeSheetText_(cName, false),
+        safeSheetText_(actorName, false),
+        safeSheetText_(actorName, false),
+        safeSheetText_(actorName, false),
+        safeSheetText_(payload.note || 'Posodobitev napredka/opreme', false),
         'POSODOBITEV',
         clientEventId,
       ],
@@ -801,29 +975,39 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
     const cid = String(payload.childId || '');
     const rowIdx = findRowIndexByFirstCol_(childrenSheet, cid);
     if (rowIdx > 0) {
-      if (payload.startDate !== undefined) childrenSheet.getRange(rowIdx, 13).setValue(String(payload.startDate || ''));
-      if (payload.endDate !== undefined) childrenSheet.getRange(rowIdx, 14).setValue(String(payload.endDate || ''));
-      if (payload.scheduleSlot !== undefined) childrenSheet.getRange(rowIdx, 15).setValue(String(payload.scheduleSlot || 'CEL_DAN'));
-      if (payload.startTime !== undefined) childrenSheet.getRange(rowIdx, 16).setValue(String(payload.startTime || '09:00'));
-      if (payload.endTime !== undefined) childrenSheet.getRange(rowIdx, 17).setValue(String(payload.endTime || '15:00'));
+      if (payload.startDate !== undefined) {
+        childrenSheet.getRange(rowIdx, 13).setNumberFormat('@').setValue(safeDateText_(payload.startDate, zone));
+      }
+      if (payload.endDate !== undefined) {
+        childrenSheet.getRange(rowIdx, 14).setNumberFormat('@').setValue(safeDateText_(payload.endDate, zone));
+      }
+      if (payload.scheduleSlot !== undefined) {
+        childrenSheet.getRange(rowIdx, 15).setValue(safeSheetText_(payload.scheduleSlot || 'CEL_DAN', false));
+      }
+      if (payload.startTime !== undefined) {
+        childrenSheet.getRange(rowIdx, 16).setNumberFormat('@').setValue(safeTimeText_(payload.startTime || '09:00', zone));
+      }
+      if (payload.endTime !== undefined) {
+        childrenSheet.getRange(rowIdx, 17).setNumberFormat('@').setValue(safeTimeText_(payload.endTime || '15:00', zone));
+      }
       if (payload.paid !== undefined) {
         const paidDaNe = toDaNe_(payload.paid, 'NE');
         childrenSheet.getRange(rowIdx, 18).setValue(paidDaNe);
-        const currentMethod = String(childrenSheet.getRange(rowIdx, 21).getValue() || '');
+        const currentMethod = cleanSheetError_(childrenSheet.getRange(rowIdx, 21).getValue());
         if (payload.paymentMethod !== undefined) {
-          childrenSheet.getRange(rowIdx, 21).setValue(String(payload.paymentMethod));
+          childrenSheet.getRange(rowIdx, 21).setValue(safeSheetText_(payload.paymentMethod, false));
         } else if (paidDaNe === 'DA') {
           if (!currentMethod || currentMethod === 'NEPLACANO') {
             childrenSheet.getRange(rowIdx, 21).setValue('NAKAZILO');
           }
-          childrenSheet.getRange(rowIdx, 23).setValue(String(payload.paidAt || timestamp));
+          childrenSheet.getRange(rowIdx, 23).setValue(safeSheetText_(payload.paidAt || timestamp, false));
         } else {
           childrenSheet.getRange(rowIdx, 21).setValue('NEPLACANO');
           childrenSheet.getRange(rowIdx, 22).setValue('');
           childrenSheet.getRange(rowIdx, 23).setValue('');
         }
       } else if (payload.paymentMethod !== undefined) {
-        childrenSheet.getRange(rowIdx, 21).setValue(String(payload.paymentMethod));
+        childrenSheet.getRange(rowIdx, 21).setValue(safeSheetText_(payload.paymentMethod, false));
       }
       if (payload.hasSkiPass !== undefined) {
         childrenSheet.getRange(rowIdx, 19).setValue(toDaNe_(payload.hasSkiPass, 'NE'));
@@ -832,13 +1016,19 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
         childrenSheet.getRange(rowIdx, 20).setValue(Number(payload.priceEur) || 0);
       }
       if (payload.paidByInstructorName !== undefined) {
-        childrenSheet.getRange(rowIdx, 22).setValue(String(payload.paidByInstructorName || ''));
+        childrenSheet.getRange(rowIdx, 22).setValue(safeSheetText_(payload.paidByInstructorName || '', false));
       }
       if (payload.paidAt !== undefined) {
-        childrenSheet.getRange(rowIdx, 23).setValue(String(payload.paidAt || ''));
+        childrenSheet.getRange(rowIdx, 23).setValue(safeSheetText_(payload.paidAt || '', false));
       }
       if (payload.paymentNote !== undefined) {
-        childrenSheet.getRange(rowIdx, 24).setValue(String(payload.paymentNote || ''));
+        childrenSheet.getRange(rowIdx, 24).setValue(safeSheetText_(payload.paymentNote || '', false));
+      }
+      if (payload.projectId !== undefined) {
+        childrenSheet.getRange(rowIdx, 25).setNumberFormat('@').setValue(safeSheetText_(payload.projectId || '', false));
+      }
+      if (payload.birthDate !== undefined) {
+        childrenSheet.getRange(rowIdx, 26).setNumberFormat('@').setValue(safeDateText_(payload.birthDate, zone));
       }
 
       if (payload.paid !== undefined) {
@@ -892,20 +1082,27 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
     const cid = String(c.id || '');
     const rowIdx = findRowIndexByFirstCol_(childrenSheet, cid);
     const existingRow =
-      rowIdx > 0 ? childrenSheet.getRange(rowIdx, 1, 1, 24).getValues()[0] : null;
-    const rowValues = buildChildRow24_(c, existingRow);
+      rowIdx > 0 ? childrenSheet.getRange(rowIdx, 1, 1, 26).getValues()[0] : null;
+    const rowValues = buildChildRow26_(c, existingRow, zone);
 
+    let targetRow = rowIdx;
     if (rowIdx > 0) {
       childrenSheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
     } else {
       childrenSheet.appendRow(rowValues);
+      targetRow = childrenSheet.getLastRow();
+    }
+    if (targetRow > 1) {
+      [5, 6, 13, 14, 16, 17, 25, 26].forEach(function (colIdx) {
+        childrenSheet.getRange(targetRow, colIdx).setNumberFormat('@');
+      });
     }
 
     syncChildStateRow_(
       stateSheet,
       cid,
       {
-        fullName: rowValues[1],
+        fullName: cleanSheetError_(rowValues[1]),
         instructorId:
           c.currentInstructorId !== undefined
             ? c.currentInstructorId
@@ -941,13 +1138,17 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
     toCreate.forEach(function (c, idx) {
       const cid = String(c.id || ('OTR-' + (Date.now() + idx).toString().slice(-5)));
       const childObj = Object.assign({}, c, { id: cid });
-      const rowValues = buildChildRow24_(childObj, null);
+      const rowValues = buildChildRow26_(childObj, null, zone);
       childrenSheet.appendRow(rowValues);
+      const newRow = childrenSheet.getLastRow();
+      [5, 6, 13, 14, 16, 17, 25, 26].forEach(function (colIdx) {
+        childrenSheet.getRange(newRow, colIdx).setNumberFormat('@');
+      });
       syncChildStateRow_(
         stateSheet,
         cid,
         {
-          fullName: rowValues[1],
+          fullName: cleanSheetError_(rowValues[1]),
           instructorId: c.currentInstructorId || '',
           instructorName: c.currentInstructorName || '',
           slope: c.slopeLocation || 'Kranjska Gora',
@@ -963,41 +1164,48 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
       const inc = item.incoming || {};
       const rowIdx = findRowIndexByFirstCol_(childrenSheet, cid);
       if (rowIdx > 0) {
-        const existingRow = childrenSheet.getRange(rowIdx, 1, 1, 24).getValues()[0];
+        const existingRow = childrenSheet.getRange(rowIdx, 1, 1, 26).getValues()[0];
         const mergedObj = {
           id: cid,
-          fullName: existingRow[1],
+          fullName: cleanSheetError_(existingRow[1]),
           age: inc.age || existingRow[2],
-          parentName: inc.parentName || existingRow[3],
-          parentPhone: inc.parentPhone || existingRow[4],
-          secondaryPhone: inc.secondaryPhone || existingRow[5],
-          skillLevel: inc.skillLevel && inc.skillLevel !== 'Neznan' ? inc.skillLevel : existingRow[6],
-          rentalEquipment: existingRow[7] === 'DA' || Boolean(inc.rentalEquipment),
-          medicalNote: inc.medicalNote || existingRow[8],
-          chairliftEscort: existingRow[9] === 'DA' || Boolean(inc.chairliftEscort),
-          diplomaNote: inc.diplomaNote || existingRow[10],
-          groupName: existingRow[11] || inc.groupName || '',
-          startDate: inc.startDate || existingRow[12],
-          endDate: inc.endDate || existingRow[13],
-          scheduleSlot: inc.scheduleSlot || existingRow[14],
-          startTime: inc.startTime || existingRow[15],
-          endTime: inc.endTime || existingRow[16],
-          paid: existingRow[17] === 'DA' || Boolean(inc.paid),
-          hasSkiPass: existingRow[18] === 'DA' || Boolean(inc.hasSkiPass),
+          parentName: inc.parentName || cleanSheetError_(existingRow[3]),
+          parentPhone: inc.parentPhone || cleanSheetError_(existingRow[4]),
+          secondaryPhone: inc.secondaryPhone || cleanSheetError_(existingRow[5]),
+          skillLevel: inc.skillLevel && inc.skillLevel !== 'Neznan' ? inc.skillLevel : cleanSheetError_(existingRow[6]),
+          rentalEquipment: cleanSheetError_(existingRow[7]) === 'DA' || Boolean(inc.rentalEquipment),
+          medicalNote: inc.medicalNote || cleanSheetError_(existingRow[8]),
+          chairliftEscort: cleanSheetError_(existingRow[9]) === 'DA' || Boolean(inc.chairliftEscort),
+          diplomaNote: inc.diplomaNote || cleanSheetError_(existingRow[10]),
+          groupName: cleanSheetError_(existingRow[11]) || inc.groupName || '',
+          startDate: inc.startDate || formatDateCell_(existingRow[12], zone),
+          endDate: inc.endDate || formatDateCell_(existingRow[13], zone),
+          scheduleSlot: inc.scheduleSlot || cleanSheetError_(existingRow[14]),
+          startTime: inc.startTime || formatTimeCell_(existingRow[15], zone),
+          endTime: inc.endTime || formatTimeCell_(existingRow[16], zone),
+          paid: cleanSheetError_(existingRow[17]) === 'DA' || Boolean(inc.paid),
+          hasSkiPass: cleanSheetError_(existingRow[18]) === 'DA' || Boolean(inc.hasSkiPass),
           priceEur: inc.priceEur || existingRow[19],
-          paymentMethod: existingRow[17] === 'DA' ? existingRow[20] : inc.paid ? inc.paymentMethod || 'NAKAZILO' : 'NEPLACANO',
-          paidByInstructorName: existingRow[21],
-          paidAt: existingRow[22],
-          paymentNote: existingRow[23],
+          paymentMethod:
+            cleanSheetError_(existingRow[17]) === 'DA'
+              ? cleanSheetError_(existingRow[20])
+              : inc.paid
+                ? inc.paymentMethod || 'NAKAZILO'
+                : 'NEPLACANO',
+          paidByInstructorName: cleanSheetError_(existingRow[21]),
+          paidAt: cleanSheetError_(existingRow[22]),
+          paymentNote: cleanSheetError_(existingRow[23]),
+          projectId: inc.projectId || cleanSheetError_(existingRow[24]),
+          birthDate: inc.birthDate || formatDateCell_(existingRow[25], zone),
         };
-        const rowValues = buildChildRow24_(mergedObj, existingRow);
+        const rowValues = buildChildRow26_(mergedObj, existingRow, zone);
         childrenSheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
         appendHistoryRow_(
           historySheet,
           [
             timestamp,
             cid,
-            String(existingRow[1] || cid),
+            cleanSheetError_(existingRow[1]) || cid,
             actorName,
             actorName,
             actorName,
@@ -1020,21 +1228,26 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
     if (!pid) return { ok: false, error: 'Manjka ID projekta.' };
     const rowIdx = findRowIndexByFirstCol_(projectsSheet, pid);
     const existingAssignmentsJson =
-      rowIdx > 0 ? String(projectsSheet.getRange(rowIdx, 7).getValue() || '[]') : '[]';
+      rowIdx > 0 ? cleanSheetError_(projectsSheet.getRange(rowIdx, 7).getValue()) || '[]' : '[]';
     const rowValues = [
-      pid,
-      String(p.name || ''),
-      String(p.location || ''),
-      String(p.startDate || ''),
-      String(p.endDate || ''),
-      String(p.notes || ''),
+      safeSheetText_(pid, false),
+      safeSheetText_(p.name || '', false),
+      safeSheetText_(p.location || '', false),
+      safeDateText_(p.startDate || '', zone),
+      safeDateText_(p.endDate || '', zone),
+      safeSheetText_(p.notes || '', false),
       p.assignmentsJson !== undefined ? String(p.assignmentsJson) : existingAssignmentsJson,
       timestamp,
     ];
+    let targetRow = rowIdx;
     if (rowIdx > 0) {
       projectsSheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
     } else {
       projectsSheet.appendRow(rowValues);
+      targetRow = projectsSheet.getLastRow();
+    }
+    if (targetRow > 1) {
+      projectsSheet.getRange(targetRow, 4, 1, 2).setNumberFormat('@');
     }
     return { ok: true, action: 'upsert_project', projectId: pid };
   }
@@ -1146,8 +1359,8 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
     const u = payload.user || payload;
     const uid = String(u.id || '');
     const rowIdx = findRowIndexByFirstCol_(usersSheet, uid);
-    const existingPass = rowIdx > 0 ? String(usersSheet.getRange(rowIdx, 3).getValue() || '') : '';
-    const existingPin = rowIdx > 0 ? String(usersSheet.getRange(rowIdx, 4).getValue() || '') : '';
+    const existingPass = rowIdx > 0 ? cleanSheetError_(usersSheet.getRange(rowIdx, 3).getValue()) : '';
+    const existingPin = rowIdx > 0 ? cleanSheetError_(usersSheet.getRange(rowIdx, 4).getValue()) : '';
     const storedPass = u.passwordHash
       ? String(u.passwordHash)
       : u.password
@@ -1160,23 +1373,28 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
         : existingPin;
 
     const rowValues = [
-      uid,
-      String(u.username || ''),
+      safeSheetText_(uid, false),
+      safeSheetText_(u.username || '', false),
       storedPass,
       storedPin,
-      String(u.fullName || ''),
-      String(u.role || 'UCITELJ'),
-      String(u.phone || ''),
-      String(u.currentSlope || 'Mojca 1'),
-      String(u.groupName || ''),
-      String(u.groupLevel || ''),
+      safeSheetText_(u.fullName || '', false),
+      safeSheetText_(u.role || 'UCITELJ', false),
+      safeSheetText_(u.phone || '', true),
+      safeSheetText_(u.currentSlope || 'Mojca 1', false),
+      safeSheetText_(u.groupName || '', false),
+      safeSheetText_(u.groupLevel || '', false),
       Number(u.hourlyRateEur) || 25,
       u.active === false ? 'NE' : 'DA',
     ];
+    let targetRow = rowIdx;
     if (rowIdx > 0) {
       usersSheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
     } else {
       usersSheet.appendRow(rowValues);
+      targetRow = usersSheet.getLastRow();
+    }
+    if (targetRow > 1) {
+      usersSheet.getRange(targetRow, 7).setNumberFormat('@');
     }
     return { ok: true, action: 'upsert_user', userId: uid };
   }
@@ -1225,27 +1443,27 @@ function processEvent_(ss, action, payload, clientEventId, dedupeSet, session) {
   if (action === 'cash_payment') {
     const cid = String(payload.childId || '');
     const amountEur = Number(payload.amountEur) || 0;
-    const collector = String(payload.collectedByName || actorName || 'Učitelj');
-    const note = String(payload.note || '');
+    const collector = cleanSheetError_(payload.collectedByName || actorName || 'Učitelj');
+    const note = cleanSheetError_(payload.note || '');
     const rowIdx = findRowIndexByFirstCol_(childrenSheet, cid);
     if (rowIdx > 0) {
       childrenSheet.getRange(rowIdx, 18).setValue('DA');
       childrenSheet.getRange(rowIdx, 20).setValue(amountEur);
       childrenSheet.getRange(rowIdx, 21).setValue('GOTOVINA');
-      childrenSheet.getRange(rowIdx, 22).setValue(collector);
-      childrenSheet.getRange(rowIdx, 23).setValue(timestamp);
-      childrenSheet.getRange(rowIdx, 24).setValue(note);
+      childrenSheet.getRange(rowIdx, 22).setValue(safeSheetText_(collector, false));
+      childrenSheet.getRange(rowIdx, 23).setValue(safeSheetText_(timestamp, false));
+      childrenSheet.getRange(rowIdx, 24).setValue(safeSheetText_(note, false));
     }
     appendHistoryRow_(
       historySheet,
       [
         timestamp,
         cid,
-        String(payload.childName || cid),
+        safeSheetText_(payload.childName || cid, false),
         'Starši',
-        collector,
-        collector,
-        'Plačilo v gotovini: ' + amountEur + ' €' + (note ? ' — ' + note : ''),
+        safeSheetText_(collector, false),
+        safeSheetText_(collector, false),
+        safeSheetText_('Plačilo v gotovini: ' + amountEur + ' €' + (note ? ' — ' + note : ''), false),
         'PLACILO',
         clientEventId,
       ],

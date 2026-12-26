@@ -372,20 +372,23 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                  <label htmlFor="instructor-slope-input" className="block text-xs font-bold text-slate-700 mb-1">
                     {t.currentSlope}
                   </label>
-                  <select
+                  <input
+                    id="instructor-slope-input"
+                    type="text"
+                    list="instructor-slope-suggestions"
                     value={currentSlope}
                     onChange={(e) => setCurrentSlope(e.target.value)}
-                    className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-[#0B1B2B]"
-                  >
+                    placeholder={lang === 'sl' ? 'Izberite ali vpišite progo...' : 'Pick or type a slope...'}
+                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-[#0B1B2B]"
+                  />
+                  <datalist id="instructor-slope-suggestions">
                     {SKI_SLOPES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
+                      <option key={s} value={s} />
                     ))}
-                  </select>
+                  </datalist>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
