@@ -161,8 +161,8 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
                   {child.fullName}
                 </span>
                 <span className="font-mono text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">
-                  {child.age}l
-                  {child.birthDate ? ` · ${formatBirthDate(child.birthDate)}` : ''}
+                  {child.age}{lang === 'sl' ? 'l' : 'y'}
+                  {child.birthDate ? ` · ${formatBirthDate(child.birthDate, lang)}` : ''}
                 </span>
               </div>
             </div>
@@ -383,7 +383,7 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
                 <Cake className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
                 <span>
                   {lang === 'sl' ? 'Rojstni podatki:' : 'Birth date:'}{' '}
-                  <span className="font-mono">{formatBirthDate(child.birthDate)}</span> ({child.age}{' '}
+                  <span className="font-mono">{formatBirthDate(child.birthDate, lang)}</span> ({child.age}{' '}
                   {t.ageYears})
                 </span>
               </span>
@@ -470,7 +470,7 @@ export const CompactChildRow: React.FC<CompactChildRowProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white border border-slate-200 rounded-xl px-3 py-2">
             <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5">
               <span className="font-mono font-bold text-[#0B1B2B]">
-                {formatDateRangeDDMM(child.startDate, child.endDate)}
+                {formatDateRangeDDMM(child.startDate, child.endDate, lang)}
               </span>
               <span aria-hidden="true" className="text-slate-300">·</span>
               <span className={`font-extrabold ${child.paid ? 'text-[#15803D]' : 'text-amber-700'}`}>

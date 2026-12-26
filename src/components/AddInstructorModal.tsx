@@ -116,12 +116,19 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[2px]">
-      <div className="w-full sm:max-w-md max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl">
-        <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex items-center justify-between gap-3">
-          <h3 className="text-lg font-extrabold text-[#0B1B2B] flex items-center gap-2">
-            <UserPlus className="w-5 h-5 text-[#EA580C]" />
-            <span>
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[2px] p-0 sm:p-4"
+    >
+      <div className="w-full sm:max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl">
+        <div className="shrink-0 bg-white px-5 pt-4 pb-3 border-b border-slate-100 flex items-center justify-between gap-3">
+          <h3 className="text-lg font-extrabold text-[#0B1B2B] flex items-center gap-2 min-w-0">
+            <UserPlus className="w-5 h-5 text-[#EA580C] shrink-0" />
+            <span className="truncate">
               {role === 'MANAGER'
                 ? lang === 'sl'
                   ? 'Dodaj administratorja (Vodja)'
@@ -135,13 +142,14 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-3.5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
           {/* Role Switcher */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
@@ -396,18 +404,20 @@ export const AddInstructorModal: React.FC<AddInstructorModalProps> = ({
             </>
           )}
 
-          <div className="grid grid-cols-2 gap-3 pt-2 pb-safe">
+          </div>
+
+          <div className="shrink-0 px-5 py-3.5 border-t border-slate-100 bg-white grid grid-cols-2 gap-3 pb-safe">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[50px] rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-700"
+              className="min-h-[48px] rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-700"
             >
               {t.cancel}
             </button>
             <button
               type="submit"
               disabled={checking}
-              className="min-h-[50px] rounded-xl bg-[#0B1B2B] text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-50"
+              className="min-h-[48px] rounded-xl bg-[#0B1B2B] text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-50"
             >
               {t.saveChanges}
             </button>

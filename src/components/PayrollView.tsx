@@ -188,10 +188,40 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
     });
   }, [summaries, assignments, projectMap, history, startDate, endDate]);
 
+  // Reconcile cash collected by school manager / office / non-active instructor in the selected date range
+  const officeCashSummary = useMemo(() => {
+    if (instructorFilter !== 'ALL') {
+      return { totalEur: 0, payments: [] as ChildRecord[], collectorNames: [] as string[] };
+    }
+    const attributedChildIds = new Set<string>();
+    for (const r of enrichedReports) {
+      for (const p of r.cashPayments) {
+        attributedChildIds.add(p.id);
+      }
+    }
+
+    const payments = filteredChildren.filter((c) => {
+      if (!c.paid || c.paymentMethod !== 'GOTOVINA') return false;
+      if (attributedChildIds.has(c.id)) return false;
+      const paidDateIso = c.paidAt ? c.paidAt.slice(0, 10) : c.startDate;
+      return paidDateIso >= startDate && paidDateIso <= endDate;
+    });
+
+    const totalEur = Math.round(payments.reduce((sum, c) => sum + (c.priceEur || 0), 0) * 100) / 100;
+    const collectorNames = Array.from(
+      new Set(
+        payments
+          .map((c) => c.paidByInstructorName.trim())
+          .filter(Boolean),
+      ),
+    );
+    return { totalEur, payments, collectorNames };
+  }, [instructorFilter, enrichedReports, filteredChildren, startDate, endDate]);
+
   const totals = useMemo(() => {
     let hours = 0;
     let payout = 0;
-    let cash = 0;
+    let instructorCash = 0;
     let studentDays = 0;
     let handovers = 0;
     let checkIns = 0;
@@ -200,24 +230,29 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
     for (const r of enrichedReports) {
       hours += r.totalHours;
       payout += r.grossEur;
-      cash += r.cashCollectedEur;
+      instructorCash += r.cashCollectedEur;
       studentDays += r.studentDays;
       handovers += r.handoversCount;
       checkIns += r.checkInsCount;
       checkOuts += r.checkOutsCount;
     }
 
+    const officeCash = officeCashSummary.totalEur;
+    const totalCash = Math.round((instructorCash + officeCash) * 100) / 100;
+
     return {
       hours: Math.round(hours * 10) / 10,
       payout: Math.round(payout * 100) / 100,
-      cash: Math.round(cash * 100) / 100,
-      netPayout: Math.round((payout - cash) * 100) / 100,
+      instructorCash: Math.round(instructorCash * 100) / 100,
+      officeCash,
+      cash: totalCash,
+      netPayout: Math.round((payout - instructorCash) * 100) / 100,
       studentDays,
       handovers,
       checkIns,
       checkOuts,
     };
-  }, [enrichedReports]);
+  }, [enrichedReports, officeCashSummary.totalEur]);
 
   const applyPreset = (preset: 'today' | 'week7' | 'month' | 'season') => {
     if (preset === 'today') {
@@ -233,9 +268,21 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
       setStartDate(`${y}-${pad(m)}-01`);
       setEndDate(`${y}-${pad(m)}-${pad(lastDay)}`);
     } else {
-      // Full season span covering all projects
-      const starts = projects.map((p) => p.startDate).sort();
-      const ends = projects.map((p) => p.endDate).sort();
+      // Full season span covering all projects, today, and recorded payment dates
+      const starts = [
+        ...projects.map((p) => p.startDate),
+        ...childrenList.filter((c) => c.paidAt).map((c) => c.paidAt.slice(0, 10)),
+        todayIso,
+      ]
+        .filter(Boolean)
+        .sort();
+      const ends = [
+        ...projects.map((p) => p.endDate),
+        ...childrenList.filter((c) => c.paidAt).map((c) => c.paidAt.slice(0, 10)),
+        todayIso,
+      ]
+        .filter(Boolean)
+        .sort();
       if (starts[0]) setStartDate(starts[0]);
       if (ends[ends.length - 1]) setEndDate(ends[ends.length - 1]);
     }
@@ -264,7 +311,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
     ];
     const periodLabel = formatDateRangeDDMM(startDate, endDate);
     const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-    const rows = enrichedReports.map((r) => [
+    const rows: (string | number)[][] = enrichedReports.map((r) => [
       r.instructor.fullName,
       r.instructor.groupLevel || '',
       periodLabel,
@@ -284,6 +331,28 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
       r.cashCollectedEur,
       r.netEur,
     ]);
+    if (officeCashSummary.payments.length > 0) {
+      rows.push([
+        `Vodja šole / Pisarna (${officeCashSummary.collectorNames.join(', ') || 'Pisarna'})`,
+        '',
+        periodLabel,
+        '',
+        '',
+        0,
+        0,
+        0,
+        0,
+        officeCashSummary.payments.length,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        officeCashSummary.totalEur,
+        0,
+      ]);
+    }
     const csv =
       '\uFEFF' + [headers.join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -334,35 +403,39 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
       </div>
 
       {/* Mode Switcher Tabs: Poročilo dela učiteljev | Obračun ur in gotovine */}
-      <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-full sm:w-fit print:hidden">
+      <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-full sm:w-fit print:hidden">
         <button
           type="button"
           onClick={() => setReportTab('work_report')}
-          className={`flex-1 sm:flex-none min-h-[38px] px-4 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+          className={`min-w-0 min-h-[38px] px-2 sm:px-4 rounded-lg text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
             reportTab === 'work_report'
               ? 'bg-white text-[#0B1B2B] shadow-xs'
               : 'text-slate-600 hover:text-[#0B1B2B]'
           }`}
         >
           <FileBarChart2
-            className={`w-4 h-4 ${reportTab === 'work_report' ? 'text-[#EA580C]' : 'text-slate-500'}`}
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${reportTab === 'work_report' ? 'text-[#EA580C]' : 'text-slate-500'}`}
           />
-          <span>{lang === 'sl' ? 'Poročilo dela učiteljev' : 'Instructor Work Report'}</span>
+          <span className="truncate">
+            {lang === 'sl' ? 'Poročilo dela' : 'Work Report'}
+          </span>
         </button>
 
         <button
           type="button"
           onClick={() => setReportTab('payroll')}
-          className={`flex-1 sm:flex-none min-h-[38px] px-4 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+          className={`min-w-0 min-h-[38px] px-2 sm:px-4 rounded-lg text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
             reportTab === 'payroll'
               ? 'bg-white text-[#0B1B2B] shadow-xs'
               : 'text-slate-600 hover:text-[#0B1B2B]'
           }`}
         >
           <Euro
-            className={`w-4 h-4 ${reportTab === 'payroll' ? 'text-[#EA580C]' : 'text-slate-500'}`}
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${reportTab === 'payroll' ? 'text-[#EA580C]' : 'text-slate-500'}`}
           />
-          <span>{lang === 'sl' ? 'Obračun ur in gotovine' : 'Payroll & Cash Settlement'}</span>
+          <span className="truncate">
+            {lang === 'sl' ? 'Obračun ur in gotovine' : 'Payroll & Cash'}
+          </span>
         </button>
       </div>
 
@@ -371,10 +444,11 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
           <div className="grid grid-cols-2 gap-3 flex-1 max-w-md">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {lang === 'sl' ? 'Od datuma' : 'From'} ({formatDateDDMM(startDate)})
+              <label htmlFor="payroll-start-date" className="block text-xs font-bold text-slate-700 mb-1">
+                {lang === 'sl' ? 'Od datuma' : 'From'} ({formatDateDDMM(startDate, lang)})
               </label>
               <input
+                id="payroll-start-date"
                 type="date"
                 value={startDate}
                 onChange={(e) => {
@@ -385,10 +459,11 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {lang === 'sl' ? 'Do datuma' : 'To'} ({formatDateDDMM(endDate)})
+              <label htmlFor="payroll-end-date" className="block text-xs font-bold text-slate-700 mb-1">
+                {lang === 'sl' ? 'Do datuma' : 'To'} ({formatDateDDMM(endDate, lang)})
               </label>
               <input
+                id="payroll-end-date"
                 type="date"
                 min={startDate}
                 value={endDate}
@@ -438,7 +513,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
             <option value="ALL">{lang === 'sl' ? 'Vsi projekti' : 'All projects'}</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name} ({p.location} · {formatDateRangeDDMM(p.startDate, p.endDate)})
+                {p.name} ({p.location} · {formatDateRangeDDMM(p.startDate, p.endDate, lang)})
               </option>
             ))}
           </select>
@@ -477,7 +552,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
           <span>
             {lang === 'sl' ? 'Obdobje poročila:' : 'Report period:'}{' '}
             <strong className="font-mono text-[#0B1B2B]">
-              {formatDateRangeDDMM(startDate, endDate)}
+              {formatDateRangeDDMM(startDate, endDate, lang)}
             </strong>{' '}
             ·{' '}
             {lang === 'sl'
@@ -518,9 +593,20 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
             <Banknote className="w-3.5 h-3.5 text-[#15803D]" />
             <span>{lang === 'sl' ? 'Pobrana gotovina' : 'Cash Collected'}</span>
           </div>
-          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#15803D]">
-            {totals.cash.toFixed(0)} €
+          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#15803D] whitespace-nowrap">
+            {totals.cash.toFixed(0)}&nbsp;€
           </div>
+          {totals.officeCash > 0 && (
+            <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span className="whitespace-nowrap">
+                {lang === 'sl' ? 'Učitelji:' : 'Instr.:'}&nbsp;{totals.instructorCash.toFixed(0)}&nbsp;€
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">
+                {lang === 'sl' ? 'Pisarna:' : 'Office:'}&nbsp;{totals.officeCash.toFixed(0)}&nbsp;€
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl bg-white border border-slate-200 p-4">
@@ -530,11 +616,11 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
               {lang === 'sl' ? 'Obračun (Neto / Bruto)' : 'Payout (Net / Gross)'}
             </span>
           </div>
-          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#EA580C]">
-            {totals.netPayout.toFixed(0)} €
+          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#EA580C] whitespace-nowrap">
+            {totals.netPayout.toFixed(0)}&nbsp;€
           </div>
-          <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-            {lang === 'sl' ? 'Bruto:' : 'Gross:'} {totals.payout.toFixed(0)} €
+          <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5 whitespace-nowrap">
+            {lang === 'sl' ? 'Bruto:' : 'Gross:'}&nbsp;{totals.payout.toFixed(0)}&nbsp;€
           </div>
         </div>
       </section>
@@ -622,8 +708,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                                     <MapPin className="w-3 h-3 text-[#EA580C] shrink-0" />
                                     <span className="font-bold text-[#0B1B2B]">{a.location}</span>
                                     <span className="text-slate-400">·</span>
-                                    <span className="font-mono text-slate-600">
-                                      {formatCompactDatesList(a.datesInPeriod)}
+                                      <span className="font-mono text-slate-600">
+                                      {formatCompactDatesList(a.datesInPeriod, lang)}
                                     </span>
                                   </div>
                                 ))}
@@ -638,14 +724,14 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                               </span>
                             )}
                           </td>
-                          <td className="py-3 px-3 text-right font-mono tabular-nums font-extrabold text-[#EA580C]">
-                            {r.totalHours.toFixed(1)} h
+                          <td className="py-3 px-3 text-right font-mono tabular-nums font-extrabold text-[#EA580C] whitespace-nowrap">
+                            {r.totalHours.toFixed(1)}&nbsp;h
                           </td>
-                          <td className="py-3 px-3 text-right font-mono tabular-nums text-[#0B1B2B]">
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-[#0B1B2B] whitespace-nowrap">
                             <strong>{r.uniqueStudents}</strong>{' '}
                             <span className="text-slate-400">({r.studentDays}d)</span>
                           </td>
-                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                             <span className="inline-flex items-center gap-1">
                               <ArrowRightLeft className="w-3 h-3 text-slate-400" />
                               {r.handoversCount}
@@ -653,11 +739,11 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                             <span className="text-slate-300 mx-1">/</span>
                             <span>{r.checkOutsCount}</span>
                           </td>
-                          <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-[#15803D]">
-                            {r.cashCollectedEur.toFixed(0)} €
+                          <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-[#15803D] whitespace-nowrap">
+                            {r.cashCollectedEur.toFixed(0)}&nbsp;€
                           </td>
-                          <td className="py-3 px-3.5 text-right font-mono tabular-nums font-extrabold text-[#0B1B2B]">
-                            {r.grossEur.toFixed(0)} €
+                          <td className="py-3 px-3.5 text-right font-mono tabular-nums font-extrabold text-[#0B1B2B] whitespace-nowrap">
+                            {r.grossEur.toFixed(0)}&nbsp;€
                           </td>
                         </tr>
 
@@ -685,7 +771,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                                       >
                                         <div className="flex items-center gap-2.5 font-mono">
                                           <span className="font-extrabold text-[#0B1B2B]">
-                                            {formatDateDDMM(day.dateIso)}
+                                            {formatDateDDMM(day.dateIso, lang)}
                                           </span>
                                           <span className="font-bold text-[#EA580C]">
                                             {day.intervalLabels.join(', ')}
@@ -720,6 +806,75 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                       </React.Fragment>
                     );
                   })}
+                  {officeCashSummary.payments.length > 0 && (
+                    <React.Fragment>
+                      <tr
+                        onClick={() =>
+                          setExpandedInstructorId(
+                            expandedInstructorId === '__OFFICE_CASH__' ? null : '__OFFICE_CASH__',
+                          )
+                        }
+                        className="bg-emerald-50/40 hover:bg-emerald-50/80 cursor-pointer"
+                      >
+                        <td className="py-3 px-3.5">
+                          <div className="font-extrabold text-[#0B1B2B]">
+                            {lang === 'sl' ? 'Vodja šole / Pisarna' : 'School Manager / Office'}
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            {officeCashSummary.collectorNames.join(', ') ||
+                              (lang === 'sl' ? 'Pobrano v pisarni' : 'Collected in office')}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-slate-500">
+                          {lang === 'sl'
+                            ? `${officeCashSummary.payments.length} gotovinskih plačil`
+                            : `${officeCashSummary.payments.length} cash payments`}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-400">—</td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-400">0.0 h</td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-400">—</td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-400">—</td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums font-extrabold text-[#15803D] whitespace-nowrap">
+                          {officeCashSummary.totalEur.toFixed(0)}&nbsp;€
+                        </td>
+                        <td className="py-3 px-3.5 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                          0&nbsp;€
+                        </td>
+                      </tr>
+                      {expandedInstructorId === '__OFFICE_CASH__' && (
+                        <tr className="bg-slate-50/80">
+                          <td colSpan={8} className="px-4 py-3">
+                            <div className="rounded-xl bg-white border border-emerald-200 divide-y divide-slate-100 text-xs">
+                              {officeCashSummary.payments.map((c) => (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenChildDetail(c);
+                                  }}
+                                  className="w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-emerald-50/50 transition"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="font-extrabold text-[#0B1B2B]">{c.fullName}</span>
+                                    <span className="text-slate-500">
+                                      {' '}
+                                      · {c.paidByInstructorName || (lang === 'sl' ? 'Pisarna' : 'Office')}
+                                      {' '}· {formatTimestampDDMM(c.paidAt, lang)}
+                                      {c.paymentNote ? ` · ${c.paymentNote}` : ''}
+                                    </span>
+                                  </div>
+                                  <span className="font-mono font-extrabold text-[#15803D] shrink-0 whitespace-nowrap">
+                                    +{c.priceEur}&nbsp;€
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -869,7 +1024,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                             >
                               <div className="flex items-center gap-3">
                                 <span className="font-mono font-extrabold text-[#0B1B2B] min-w-[48px]">
-                                  {formatDateDDMM(day.dateIso)}
+                                  {formatDateDDMM(day.dateIso, lang)}
                                 </span>
                                 <span className="font-mono font-bold text-[#EA580C]">
                                   {day.intervalLabels.join(', ')}
@@ -925,12 +1080,12 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                                 <span className="font-extrabold text-[#0B1B2B]">{c.fullName}</span>
                                 <span className="text-slate-500">
                                   {' '}
-                                  · {formatTimestampDDMM(c.paidAt)}
+                                  · {formatTimestampDDMM(c.paidAt, lang)}
                                   {c.paymentNote ? ` · ${c.paymentNote}` : ''}
                                 </span>
                               </div>
-                              <span className="font-mono font-extrabold text-[#15803D] shrink-0">
-                                +{c.priceEur} €
+                              <span className="font-mono font-extrabold text-[#15803D] shrink-0 whitespace-nowrap">
+                                +{c.priceEur}&nbsp;€
                               </span>
                             </button>
                           ))}
@@ -942,6 +1097,94 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
               </div>
             );
           })}
+
+          {officeCashSummary.payments.length > 0 && (
+            <div className="rounded-2xl bg-white border border-emerald-200 overflow-hidden">
+              <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedInstructorId(
+                      expandedInstructorId === '__OFFICE_CASH__' ? null : '__OFFICE_CASH__',
+                    )
+                  }
+                  className="text-left flex-1 min-w-0 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-baseline gap-2 flex-wrap">
+                      <h2 className="text-base sm:text-lg font-extrabold text-[#0B1B2B]">
+                        {lang === 'sl' ? 'Vodja šole / Pisarna' : 'School Manager / Office'}
+                      </h2>
+                      {officeCashSummary.collectorNames.length > 0 && (
+                        <span className="text-xs font-bold text-[#15803D]">
+                          {officeCashSummary.collectorNames.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-600">
+                      {lang === 'sl'
+                        ? `Neposredno pobrana gotovina v pisarni (${officeCashSummary.payments.length} plačil) — vključena v skupno pobrano gotovino.`
+                        : `Cash collected directly by office / manager (${officeCashSummary.payments.length} payments) — included in total cash collected.`}
+                    </div>
+                  </div>
+                  <div className="shrink-0 flex items-center gap-2 text-slate-400">
+                    {expandedInstructorId === '__OFFICE_CASH__' ? (
+                      <ChevronUp className="w-5 h-5 text-[#0B1B2B]" />
+                    ) : (
+                      <ChevronDown className="w-5 h-5 text-[#0B1B2B]" />
+                    )}
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-2.5 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-1.5 text-right min-w-[96px]">
+                    <div className="text-[10px] font-bold text-[#15803D]">
+                      {lang === 'sl' ? 'Gotovina' : 'Cash'}
+                    </div>
+                    <div className="font-mono text-sm font-extrabold tabular-nums text-[#15803D] whitespace-nowrap">
+                      {officeCashSummary.totalEur.toFixed(0)}&nbsp;€
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {expandedInstructorId === '__OFFICE_CASH__' && (
+                <div className="border-t border-emerald-100 bg-emerald-50/30 p-4">
+                  <div className="text-xs font-extrabold text-[#15803D] mb-2 flex items-center gap-1.5">
+                    <Banknote className="w-4 h-4" />
+                    <span>
+                      {lang === 'sl'
+                        ? `Pobrana gotovina — Vodja šole / Pisarna (${officeCashSummary.totalEur}\u00A0€)`
+                        : `Cash Collected — Office / Manager (${officeCashSummary.totalEur}\u00A0€)`}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-white border border-emerald-200 divide-y divide-slate-100 text-xs">
+                    {officeCashSummary.payments.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => onOpenChildDetail(c)}
+                        className="w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-emerald-50/50 transition"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-extrabold text-[#0B1B2B]">{c.fullName}</span>
+                          <span className="text-slate-500">
+                            {' '}
+                            · {c.paidByInstructorName || (lang === 'sl' ? 'Pisarna' : 'Office')}
+                            {' '}· {formatTimestampDDMM(c.paidAt, lang)}
+                            {c.paymentNote ? ` · ${c.paymentNote}` : ''}
+                          </span>
+                        </div>
+                        <span className="font-mono font-extrabold text-[#15803D] shrink-0 whitespace-nowrap">
+                          +{c.priceEur}&nbsp;€
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
     </div>

@@ -116,7 +116,7 @@ export const ChildCard: React.FC<ChildCardProps> = ({
               {/* Unboxed Metadata Line with Birth Details */}
               <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-sm text-slate-600">
                 <span className="tabular-nums font-medium">
-                  {child.age} {t.ageYears} ({formatBirthDate(child.birthDate)})
+                  {child.age} {t.ageYears} ({formatBirthDate(child.birthDate, lang)})
                 </span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span>{child.groupName}</span>
@@ -143,23 +143,25 @@ export const ChildCard: React.FC<ChildCardProps> = ({
                 </span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span className="font-mono tabular-nums font-semibold text-[#0B1B2B]">
-                  {formatDateRangeDDMM(child.startDate, child.endDate)}
+                  {formatDateRangeDDMM(child.startDate, child.endDate, lang)}
                 </span>
                 {!child.paid ? (
                   <>
                     <span aria-hidden="true" className="text-slate-300">·</span>
-                    <span className="font-bold text-amber-700 inline-flex items-center gap-1">
-                      <CreditCard className="w-3.5 h-3.5" />
-                      {lang === 'sl' ? `Neplačano (${child.priceEur} €)` : `Unpaid (${child.priceEur} €)`}
+                    <span className="font-bold text-amber-700 inline-flex items-center gap-1 whitespace-nowrap">
+                      <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                      {lang === 'sl'
+                        ? `Neplačano (${child.priceEur}\u00A0€)`
+                        : `Unpaid (${child.priceEur}\u00A0€)`}
                     </span>
                   </>
                 ) : child.paymentMethod === 'GOTOVINA' ? (
                   <>
                     <span aria-hidden="true" className="text-slate-300">·</span>
-                    <span className="font-bold text-[#15803D]">
+                    <span className="font-bold text-[#15803D] whitespace-nowrap">
                       {lang === 'sl'
-                        ? `Gotovina ${child.priceEur} €`
-                        : `Cash ${child.priceEur} €`}
+                        ? `Gotovina ${child.priceEur}\u00A0€`
+                        : `Cash ${child.priceEur}\u00A0€`}
                     </span>
                   </>
                 ) : null}
@@ -267,15 +269,23 @@ export const ChildCard: React.FC<ChildCardProps> = ({
         </div>
 
         {/* Operations Strip: Check-in/out + Handover + Schedule + Progress */}
-        <div className={`mt-3 pt-3 border-t border-slate-100 grid grid-cols-2 ${onOpenSchedule ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-2`}>
+        <div
+          className={`mt-3 pt-3 border-t border-slate-100 ${
+            onOpenSchedule
+              ? 'grid grid-cols-2 gap-2'
+              : 'flex flex-wrap gap-2'
+          }`}
+        >
           {child.status === 'Prijavljen' && (
             <button
               type="button"
               onClick={() => onCheckIn(child)}
-              className="min-h-[44px] px-3 rounded-xl bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#166534] active:scale-[0.98] transition whitespace-nowrap"
+              className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#166534] active:scale-[0.98] transition text-center leading-tight min-w-0 ${
+                onOpenSchedule ? '' : 'flex-1 min-w-[130px]'
+              }`}
             >
               <ClipboardCheck className="w-4 h-4 shrink-0" />
-              <span>{t.checkInAction}</span>
+              <span className="truncate">{t.checkInAction}</span>
             </button>
           )}
 
@@ -283,10 +293,12 @@ export const ChildCard: React.FC<ChildCardProps> = ({
             <button
               type="button"
               onClick={() => onCheckOut(child)}
-              className="min-h-[44px] px-3 rounded-xl bg-emerald-50 border border-emerald-300 text-[#15803D] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-emerald-100 active:scale-[0.98] transition whitespace-nowrap"
+              className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-emerald-50 border border-emerald-300 text-[#15803D] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-emerald-100 active:scale-[0.98] transition text-center leading-tight min-w-0 ${
+                onOpenSchedule ? '' : 'flex-1 min-w-[130px]'
+              }`}
             >
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{t.checkOutAction}</span>
+              <span className="truncate">{t.checkOutAction}</span>
             </button>
           )}
 
@@ -294,40 +306,46 @@ export const ChildCard: React.FC<ChildCardProps> = ({
             <button
               type="button"
               onClick={() => onCheckIn(child)}
-              className="min-h-[44px] px-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-200/70 active:scale-[0.98] transition whitespace-nowrap"
+              className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-200/70 active:scale-[0.98] transition text-center leading-tight min-w-0 ${
+                onOpenSchedule ? '' : 'flex-1 min-w-[130px]'
+              }`}
             >
               <CheckCircle2 className="w-4 h-4 shrink-0 text-[#15803D]" />
-              <span>{t.checkedOutDone}</span>
+              <span className="truncate">{t.checkedOutDone}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => onOpenHandover(child)}
-            className="min-h-[44px] px-3 rounded-xl bg-[#EA580C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#C2410C] active:scale-[0.98] transition whitespace-nowrap"
+            className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-[#EA580C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#C2410C] active:scale-[0.98] transition text-center leading-tight min-w-0 ${
+              onOpenSchedule ? '' : 'flex-1 min-w-[130px]'
+            }`}
           >
             <ArrowRightLeft className="w-4 h-4 shrink-0" />
-            <span>{t.handoverSingle}</span>
+            <span className="truncate">{t.handoverSingle}</span>
           </button>
 
           {onOpenSchedule && (
             <button
               type="button"
               onClick={() => onOpenSchedule(child)}
-              className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 text-[#0B1B2B] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 active:scale-[0.98] transition whitespace-nowrap"
+              className="min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-white border border-slate-300 text-[#0B1B2B] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 active:scale-[0.98] transition text-center leading-tight min-w-0"
             >
               <Calendar className="w-4 h-4 shrink-0 text-[#EA580C]" />
-              <span>{lang === 'sl' ? 'Urnik' : 'Schedule'}</span>
+              <span className="truncate">{lang === 'sl' ? 'Urnik' : 'Schedule'}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => onOpenProgress(child)}
-            className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 text-[#0B1B2B] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 active:scale-[0.98] transition whitespace-nowrap"
+            className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-white border border-slate-300 text-[#0B1B2B] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 active:scale-[0.98] transition text-center leading-tight min-w-0 ${
+              onOpenSchedule ? '' : 'flex-1 min-w-[140px]'
+            }`}
           >
             <Award className="w-4 h-4 shrink-0 text-slate-600" />
-            <span>{t.progressAndGear}</span>
+            <span className="truncate">{t.progressAndGear}</span>
           </button>
         </div>
       </div>

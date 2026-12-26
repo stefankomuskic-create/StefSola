@@ -126,8 +126,8 @@ export function checkChildInstructorEligibility(
   if (childDates.length > 0 && overlappingDates.length === 0) {
     return {
       allowed: false,
-      reasonSl: `Učitelj ni na lokaciji ${childProject.location} v terminu otroka (dodeljen: ${formatCompactDatesList(matchingDates)})`,
-      reasonEn: `Instructor not at ${childProject.location} during child's dates (assigned: ${formatCompactDatesList(matchingDates)})`,
+      reasonSl: `Učitelj ni na lokaciji ${childProject.location} v terminu otroka (dodeljen: ${formatCompactDatesList(matchingDates, 'sl')})`,
+      reasonEn: `Instructor not at ${childProject.location} during child's dates (assigned: ${formatCompactDatesList(matchingDates, 'en')})`,
       instructorAssignedDatesAtLocation: matchingDates,
       instructorOtherLocations: otherLocations,
     };
@@ -135,8 +135,8 @@ export function checkChildInstructorEligibility(
 
   return {
     allowed: true,
-    reasonSl: `${childProject.location} (${formatCompactDatesList(overlappingDates.length > 0 ? overlappingDates : matchingDates)})`,
-    reasonEn: `${childProject.location} (${formatCompactDatesList(overlappingDates.length > 0 ? overlappingDates : matchingDates)})`,
+    reasonSl: `${childProject.location} (${formatCompactDatesList(overlappingDates.length > 0 ? overlappingDates : matchingDates, 'sl')})`,
+    reasonEn: `${childProject.location} (${formatCompactDatesList(overlappingDates.length > 0 ? overlappingDates : matchingDates, 'en')})`,
     instructorAssignedDatesAtLocation: matchingDates,
     instructorOtherLocations: otherLocations,
   };

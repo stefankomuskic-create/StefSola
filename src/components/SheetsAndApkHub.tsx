@@ -244,8 +244,8 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
               {lang === 'sl'
-                ? 'Vse predaje otrok, prevzemi, oddaje, gotovinska plačila in ure učiteljev se samodejno zapisujejo v 4 zavihke Google Preglednice (tudi po vrnitvi iz offline načina).'
-                : 'All handovers, check-ins/outs, cash payments, and schedules automatically sync into 4 Google Sheet tabs (including offline queue flush).'}
+                ? 'Vse predaje otrok, prevzemi, oddaje, urniki, projekti, gotovinska plačila in uporabniki se samodejno zapisujejo v 5 zavihkov Google Preglednice (tudi po vrnitvi iz offline načina).'
+                : 'All handovers, check-ins/outs, schedules, projects, cash payments, and users automatically sync into 5 Google Sheet tabs (including offline queue flush).'}
             </p>
             <ol className="space-y-2.5 text-sm text-slate-700 list-decimal pl-5 leading-relaxed">
               <li>
@@ -255,8 +255,8 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
               </li>
               <li>
                 {lang === 'sl'
-                  ? 'Iz zavihka "Google Apps Script (Code.gs)" kopirajte celotno kodo v Code.gs in shranite.'
-                  : 'Copy the entire script from the "Google Apps Script (Code.gs)" tab into Code.gs and save.'}
+                  ? 'Iz zavihka "Google Apps Script (Code.gs)" kopirajte celotno kodo v Code.gs in shranite. V Nastavitvah projekta → Lastnosti skripte (Script Properties) dodajte varnostni ključ APP_SECRET.'
+                  : 'Copy the entire script from the "Google Apps Script (Code.gs)" tab into Code.gs and save. In Project Settings → Script Properties, add your APP_SECRET key.'}
               </li>
               <li>
                 {lang === 'sl'
@@ -265,8 +265,8 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
               </li>
               <li>
                 {lang === 'sl'
-                  ? 'Kopirajte pridobljeni Web App URL (konča se na /exec) v zavihek "Povezava in čakalna vrsta" in kliknite gumb "Ustvari 4 zavihke", nato "Shrani in preizkusi povezavo".'
-                  : 'Paste the Web App URL (ending in /exec) into the "Connection & Queue" tab, click "Initialize 4 Tabs", then "Save & Test Connection".'}
+                  ? 'Kopirajte pridobljeni Web App URL (konča se na /exec) in isti APP_SECRET v zavihek "Povezava in čakalna vrsta", nato kliknite "Ustvari 5 zavihkov" in "Shrani in preizkusi povezavo".'
+                  : 'Paste the Web App URL (ending in /exec) and the same APP_SECRET into "Connection & Queue", click "Initialize 5 Tabs", then "Save & Test Connection".'}
               </li>
             </ol>
           </section>
@@ -418,7 +418,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
                 >
                   <Sparkles className="w-4 h-4 text-[#EA580C]" />
                   <span>
-                    {lang === 'sl' ? 'Ustvari 4 zavihke (?action=init)' : 'Initialize 4 Tabs (?action=init)'}
+                    {lang === 'sl' ? 'Ustvari 5 zavihkov (?action=init)' : 'Initialize 5 Tabs (?action=init)'}
                   </span>
                 </button>
               )}
@@ -446,7 +446,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
                   <div className="min-w-0 flex-1">
                     <div className="font-bold">{syncStatus.message}</div>
                     <div className="font-mono text-[11px] opacity-75 mt-1">
-                      {formatTimestampDDMM(syncStatus.at)}
+                      {formatTimestampDDMM(syncStatus.at, lang)}
                     </div>
                   </div>
                 </div>
@@ -468,7 +468,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
               <p className="text-xs text-slate-500 mt-1">
                 {lang === 'sl' ? 'Zadnja sinhronizacija:' : 'Last synced:'}{' '}
                 <span className="font-mono tabular-nums text-slate-700">
-                  {lastSyncedAt ? formatTimestampDDMM(lastSyncedAt) : '—'}
+                  {lastSyncedAt ? formatTimestampDDMM(lastSyncedAt, lang) : '—'}
                 </span>
               </p>
 
@@ -486,7 +486,7 @@ export const SheetsAndApkHub: React.FC<SheetsAndApkHubProps> = ({
                         {lang === 'sl' ? item.summarySl : item.summaryEn}
                       </div>
                       <div className="font-mono text-xs text-slate-400 mt-0.5 tabular-nums">
-                        {formatTimestampDDMM(item.createdAt)} · {item.action}
+                        {formatTimestampDDMM(item.createdAt, lang)} · {item.action}
                       </div>
                     </li>
                   ))}

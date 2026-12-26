@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -108,6 +108,17 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
   const [showResetPass, setShowResetPass] = useState(false);
   const [resetError, setResetError] = useState('');
   const [resetSaving, setResetSaving] = useState(false);
+
+  useEffect(() => {
+    if (!resetTarget) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setResetTarget(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [resetTarget]);
 
   const activeManagersCount = users.filter((u) => u.active && u.role === 'MANAGER').length;
   const isProdMode = Boolean(config.productionMode);
@@ -232,7 +243,7 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
             <div className="min-w-0 flex-1">
               <div className="font-bold">{syncStatus.message}</div>
               <div className="font-mono text-[11px] opacity-75 mt-1">
-                {formatTimestampDDMM(syncStatus.at)}
+                {formatTimestampDDMM(syncStatus.at, lang)}
               </div>
             </div>
           </div>
@@ -242,10 +253,10 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
       {/* Production Mode & Clean Start Card */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <section className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
+          <div className="flex flex-col gap-3">
+            <div className="min-w-0">
               <h2 className="text-lg font-extrabold text-[#0B1B2B] flex items-center gap-2">
-                <Rocket className="w-5 h-5 text-[#EA580C]" />
+                <Rocket className="w-5 h-5 text-[#EA580C] shrink-0" />
                 <span>
                   {lang === 'sl'
                     ? 'Produkcijski način in prijava'
@@ -259,7 +270,7 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => onToggleProductionMode(!isProdMode)}
@@ -801,7 +812,7 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
 
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="text-xs font-bold text-slate-700">
+                  <label htmlFor="reset-password" className="text-xs font-bold text-slate-700">
                     {lang === 'sl' ? 'Novo močno geslo (vsaj 8 znakov)' : 'New strong password (min 8 chars)'}
                   </label>
                   <button
@@ -818,6 +829,7 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
                 </div>
                 <div className="relative">
                   <input
+                    id="reset-password"
                     type={showResetPass ? 'text' : 'password'}
                     value={resetPassword}
                     onChange={(e) => setResetPassword(e.target.value)}
@@ -850,7 +862,7 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
 
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="text-xs font-bold text-slate-700">
+                  <label htmlFor="reset-pin" className="text-xs font-bold text-slate-700">
                     {lang === 'sl' ? 'Nova PIN koda (4–6 števk)' : 'New PIN (4–6 digits)'}
                   </label>
                   <button
@@ -863,6 +875,7 @@ export const ProductionUsersTab: React.FC<ProductionUsersTabProps> = ({
                   </button>
                 </div>
                 <input
+                  id="reset-pin"
                   type="text"
                   inputMode="numeric"
                   maxLength={6}

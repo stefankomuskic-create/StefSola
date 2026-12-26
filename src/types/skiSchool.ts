@@ -128,6 +128,7 @@ export interface OfflineQueueItem {
     | 'import_children'
     | 'cash_payment'
     | 'upsert_project'
+    | 'delete_project'
     | 'upsert_assignment';
   payload: Record<string, unknown>;
   createdAt: string;

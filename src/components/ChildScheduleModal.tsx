@@ -113,7 +113,7 @@ export const ChildScheduleModal: React.FC<ChildScheduleModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {lang === 'sl' ? 'Od datuma' : 'From'} ({formatDateDDMM(startDate)})
+                  {lang === 'sl' ? 'Od datuma' : 'From'} ({formatDateDDMM(startDate, lang)})
                 </label>
                 <input
                   type="date"
@@ -129,7 +129,7 @@ export const ChildScheduleModal: React.FC<ChildScheduleModalProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {lang === 'sl' ? 'Do datuma' : 'To'} ({formatDateDDMM(endDate)})
+                  {lang === 'sl' ? 'Do datuma' : 'To'} ({formatDateDDMM(endDate, lang)})
                 </label>
                 <input
                   type="date"

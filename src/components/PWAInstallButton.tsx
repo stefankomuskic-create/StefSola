@@ -8,7 +8,7 @@ import type { Language } from '../types/skiSchool';
 interface PWAInstallButtonProps {
   lang: Language;
   compact?: boolean;
-  variant?: 'primary' | 'subtle';
+  variant?: 'primary' | 'subtle' | 'menu';
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
@@ -199,19 +199,29 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={handlePrimaryClick}
-        title={lang === 'sl' ? 'Namesti na telefon' : 'Install on Phone'}
-        aria-label={lang === 'sl' ? 'Namesti na telefon' : 'Install on Phone'}
-        className={`inline-flex items-center justify-center gap-1.5 rounded-xl font-bold active:scale-[0.98] transition whitespace-nowrap shrink-0 ${
-          variant === 'subtle'
-            ? 'min-h-[36px] px-2 bg-orange-50 border border-orange-200 text-[#EA580C] hover:bg-orange-100 text-xs'
-            : compact
-              ? 'min-h-[42px] px-3 bg-[#EA580C] text-white hover:bg-[#C2410C] text-xs'
-              : 'min-h-[46px] px-4 bg-[#EA580C] text-white hover:bg-[#C2410C] text-sm w-full'
-        }`}
+        title={lang === 'sl' ? 'Namesti na telefon' : 'Install app'}
+        aria-label={lang === 'sl' ? 'Namesti na telefon' : 'Install app'}
+        className={
+          variant === 'menu'
+            ? 'w-full min-h-[42px] px-3.5 text-left text-xs font-bold text-[#EA580C] hover:bg-orange-50 flex items-center gap-2 transition whitespace-nowrap'
+            : `inline-flex items-center justify-center gap-1.5 rounded-xl font-bold active:scale-[0.98] transition whitespace-nowrap shrink-0 ${
+                variant === 'subtle'
+                  ? 'min-h-[36px] px-2 bg-orange-50 border border-orange-200 text-[#EA580C] hover:bg-orange-100 text-xs'
+                  : compact
+                    ? 'min-h-[42px] px-3 bg-[#EA580C] text-white hover:bg-[#C2410C] text-xs'
+                    : 'min-h-[46px] px-4 bg-[#EA580C] text-white hover:bg-[#C2410C] text-sm w-full'
+              }`
+        }
       >
         <Smartphone className="w-4 h-4 shrink-0" />
         <span className={variant === 'subtle' ? 'hidden 2xl:inline' : ''}>
-          {lang === 'sl' ? 'Na telefon' : 'Install Phone'}
+          {variant === 'menu'
+            ? lang === 'sl'
+              ? 'Namesti na telefon'
+              : 'Install app'
+            : lang === 'sl'
+              ? 'Na telefon'
+              : 'Install Phone'}
         </span>
       </button>
 

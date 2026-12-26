@@ -174,7 +174,7 @@ export const AcceptChildModal: React.FC<AcceptChildModalProps> = ({
                           {child.fullName}
                         </span>
                         <span className="font-mono text-[11px] text-slate-400">
-                          {child.age}l
+                          {child.age}{lang === 'sl' ? 'l' : 'y'}
                         </span>
                         <span className="text-[11px] font-bold text-[#EA580C]">
                           {translateSkillLevel(child.skillLevel, lang)}
@@ -192,7 +192,7 @@ export const AcceptChildModal: React.FC<AcceptChildModalProps> = ({
                         </span>
                         <span>·</span>
                         <span className="font-mono">
-                          {formatDateRangeDDMM(child.startDate, child.endDate)}
+                          {formatDateRangeDDMM(child.startDate, child.endDate, lang)}
                         </span>
                       </div>
                     </div>

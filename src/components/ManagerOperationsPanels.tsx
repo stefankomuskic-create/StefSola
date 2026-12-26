@@ -935,7 +935,7 @@ export const EquipmentAndPaymentsPanel: React.FC<EquipmentAndPaymentsPanelProps>
                         {child.fullName}
                       </span>
                       <span className="font-mono text-xs text-slate-500">
-                        {child.age}l · {formatBirthDate(child.birthDate)}
+                        {child.age}{lang === 'sl' ? 'l' : 'y'} · {formatBirthDate(child.birthDate, lang)}
                       </span>
                       <span
                         className={`text-xs font-extrabold ${
@@ -954,7 +954,7 @@ export const EquipmentAndPaymentsPanel: React.FC<EquipmentAndPaymentsPanelProps>
                         </>
                       )}
                       <span>·</span>
-                      <span className="font-mono">{formatDateRangeDDMM(child.startDate, child.endDate)}</span>
+                      <span className="font-mono">{formatDateRangeDDMM(child.startDate, child.endDate, lang)}</span>
                       {child.diplomaNote && (
                         <>
                           <span>·</span>
@@ -1123,7 +1123,7 @@ export const EquipmentAndPaymentsPanel: React.FC<EquipmentAndPaymentsPanelProps>
                         {child.fullName}
                       </span>
                       <span className="font-mono text-xs text-slate-500">
-                        {child.age}l · {formatBirthDate(child.birthDate)}
+                        {child.age}{lang === 'sl' ? 'l' : 'y'} · {formatBirthDate(child.birthDate, lang)}
                       </span>
                       {child.chairliftEscort && (
                         <span className="text-xs font-extrabold text-amber-800 inline-flex items-center gap-1">

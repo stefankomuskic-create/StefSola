@@ -34,8 +34,16 @@ export const CashPaymentModal: React.FC<CashPaymentModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px]">
-      <div className="w-full sm:max-w-md max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px] p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={lang === 'sl' ? 'Poračun v gotovini' : 'Cash Payment Settlement'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl">
         <div className="sm:hidden pt-3 pb-1 flex justify-center">
           <div className="w-10 h-1.5 rounded-full bg-slate-300" />
         </div>
@@ -49,7 +57,7 @@ export const CashPaymentModal: React.FC<CashPaymentModalProps> = ({
               </span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {child.fullName} · {formatDateRangeDDMM(child.startDate, child.endDate)} ·{' '}
+              {child.fullName} · {formatDateRangeDDMM(child.startDate, child.endDate, lang)} ·{' '}
               {translateScheduleSlot(child.scheduleSlot, lang)}
             </p>
           </div>
@@ -78,7 +86,7 @@ export const CashPaymentModal: React.FC<CashPaymentModalProps> = ({
                 <div>
                   {lang === 'sl' ? 'Pobral učitelj:' : 'Collected by:'}{' '}
                   <strong>{child.paidByInstructorName}</strong>
-                  {child.paidAt ? ` (${formatTimestampDDMM(child.paidAt)})` : ''}
+                  {child.paidAt ? ` (${formatTimestampDDMM(child.paidAt, lang)})` : ''}
                 </div>
               )}
               <div className="text-slate-600">
@@ -90,11 +98,12 @@ export const CashPaymentModal: React.FC<CashPaymentModalProps> = ({
           )}
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            <label htmlFor="cash-amount" className="block text-xs font-bold text-slate-700 mb-1.5">
               {lang === 'sl' ? 'Prejeti znesek v gotovini (EUR)' : 'Cash amount received (EUR)'}
             </label>
             <div className="relative">
               <input
+                id="cash-amount"
                 type="number"
                 min={1}
                 step="1"
@@ -127,10 +136,11 @@ export const CashPaymentModal: React.FC<CashPaymentModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            <label htmlFor="cash-note" className="block text-xs font-bold text-slate-700 mb-1.5">
               {lang === 'sl' ? 'Opomba plačila (neobvezno)' : 'Payment note (optional)'}
             </label>
             <input
+              id="cash-note"
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}

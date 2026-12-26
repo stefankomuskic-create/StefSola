@@ -8,10 +8,12 @@ import type {
   AttendanceStatus,
   AuditEvent,
   ChildRecord,
+  InstructorProjectAssignment,
   OfflineQueueItem,
   ScheduleSlot,
   SchoolConfig,
   SkillLevel,
+  SkiProject,
   SkiSchoolDatabase,
   UserAccount,
   UserRole,
@@ -522,10 +524,13 @@ function mapSheetsTablesToRecords(data: {
   Uporabniki: Record<string, string>[];
   Trenutno_Stanje: Record<string, string>[];
   Zgodovina_Dogodkov: Record<string, string>[];
+  Projekti?: Record<string, string>[];
 }): {
   users: UserAccount[];
   children: ChildRecord[];
   history: AuditEvent[];
+  projects: SkiProject[];
+  assignments: InstructorProjectAssignment[];
 } {
   const users: UserAccount[] = (data.Uporabniki || [])
     .filter((u) => u.ID_Uporabnika || u.Ime_Priimek)
@@ -622,20 +627,77 @@ function mapSheetsTablesToRecords(data: {
       synced: true,
     }));
 
-  return { users, children, history };
+  const projects: SkiProject[] = [];
+  const assignments: InstructorProjectAssignment[] = [];
+  (data.Projekti || [])
+    .filter((p) => p.ID_Projekta || p.Ime_Projekta)
+    .forEach((p) => {
+      const pid = String(p.ID_Projekta || '').trim();
+      const loc = String(p.Lokacija || '').trim();
+      if (!pid) return;
+      projects.push({
+        id: pid,
+        name: String(p.Ime_Projekta || pid).trim(),
+        location: loc || 'Kranjska Gora',
+        startDate: String(p.Zacetek_Datum || today).slice(0, 10),
+        endDate: String(p.Konec_Datum || p.Zacetek_Datum || today).slice(0, 10),
+        notes: String(p.Opombe || '').trim(),
+      });
+      if (p.Razpored_JSON) {
+        try {
+          const parsed = JSON.parse(String(p.Razpored_JSON));
+          if (Array.isArray(parsed)) {
+            parsed.forEach((a: Record<string, unknown>) => {
+              const instId = String(a.instructorId || '').trim();
+              const dates = Array.isArray(a.dates)
+                ? a.dates.map((d) => String(d).slice(0, 10)).filter(Boolean)
+                : [];
+              if (instId && dates.length > 0) {
+                assignments.push({
+                  id: String(a.id || `ASN-${instId}-${pid}`),
+                  instructorId: instId,
+                  projectId: pid,
+                  location: String(a.location || loc || 'Kranjska Gora'),
+                  dates: [...new Set(dates)].sort(),
+                });
+              }
+            });
+          }
+        } catch {
+          // Ignore malformed assignment JSON
+        }
+      }
+    });
+
+  return { users, children, history, projects, assignments };
 }
 
-function formatGasError(rawError?: string): string {
+function formatGasError(rawError?: string, errorCode?: string): string {
+  if (errorCode === 'SECRET_NOT_CONFIGURED') {
+    return 'V Google Apps Script še ni nastavljen APP_SECRET (Project Settings → Script Properties). Za varno produkcijsko sinhronizacijo nastavite APP_SECRET v Apps Script in v zavihku Povezava.';
+  }
+  if (errorCode === 'INVALID_SECRET') {
+    return 'Napačen varnostni ključ (APP_SECRET). Preverite, da se ključ ujema s ključem v Google Apps Script (Project Settings → Script Properties).';
+  }
+  if (errorCode === 'UNAUTHORIZED') {
+    return 'Seja je potekla ali manjka. Odjavite se in se ponovno prijavite za nadaljevanje zapisovanja v Google Sheets.';
+  }
+  if (errorCode === 'FORBIDDEN') {
+    return 'To dejanje zahteva administratorske pravice (MANAGER).';
+  }
   if (!rawError) return 'Neveljaven odgovor Google Apps Script strežnika.';
   const lower = rawError.toLowerCase();
-  if (lower.includes('unauthorized') || lower.includes('varnostni žeton')) {
-    return 'Napačen varnostni ključ (APP_SECRET). Preverite, da se ključ ujema s ključem v Google Apps Script (ali ga pustite praznega, če ga niste nastavili).';
+  if (lower.includes('app_secret ni nastavljen')) {
+    return rawError;
+  }
+  if (lower.includes('unauthorized') || lower.includes('varnostni žeton') || lower.includes('neveljaven app_secret')) {
+    return 'Napačen varnostni ključ (APP_SECRET) ali potekla seja. Preverite ključ v Apps Script ali se ponovno prijavite.';
   }
   if (lower.includes('getsheetbyname') || lower.includes('getactivespreadsheet')) {
     return 'Apps Script ni povezan z Google Preglednico (skripta je bila ustvarjena samostojno namesto iz Preglednice). Rešitev: kopirajte posodobljeno kodo iz zavihka "Google Apps Script (Code.gs)" (vpišite SPREADSHEET_ID vaše preglednice ali pustite prazno, da jo ustvari sama), shranite in kliknite Uvedi → Upravljaj uvedbe → Uredi → Nova različica.';
   }
-  if (lower.includes('neznana post akcija') && (lower.includes('upsert_user') || lower.includes('remove_user'))) {
-    return 'Vaš Google Apps Script uporablja starejšo verzijo Code.gs, ki še ne podpira shranjevanja uporabnikov (upsert_user). Kopirajte posodobljeno kodo iz zavihka "Google Apps Script (Code.gs)" v Apps Script, shranite in kliknite Uvedi → Upravljaj uvedbe → Uredi (svinčnik) → Različica: Nova različica → Uvedi.';
+  if (lower.includes('neznana post akcija') || lower.includes('neznana akcija')) {
+    return 'Vaš Google Apps Script uporablja starejšo verzijo Code.gs. Kopirajte posodobljeno kodo iz zavihka "Google Apps Script (Code.gs)" v Apps Script, shranite in kliknite Uvedi → Upravljaj uvedbe → Uredi (svinčnik) → Različica: Nova različica → Uvedi.';
   }
   return rawError;
 }
@@ -651,7 +713,7 @@ export async function initGoogleSheetsTabs(
     return {
       ok: false,
       error:
-        'Prilepili ste povezavo do Google Preglednice. Za ustvarjanje 4 zavihkov in dvosmerno sinhronizacijo potrebujete Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec).',
+        'Prilepili ste povezavo do Google Preglednice. Za ustvarjanje zavihkov in dvosmerno sinhronizacijo potrebujete Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec).',
     };
   }
   if (kind === 'gas_dev') {
@@ -692,13 +754,18 @@ export async function initGoogleSheetsTabs(
     return { ok: false, error: proxyRes.error || 'Inicializacija zavihkov ni uspela.' };
   }
 
-  const json = proxyRes.data as { ok?: boolean; message?: string; error?: string } | undefined;
+  const json = proxyRes.data as {
+    ok?: boolean;
+    message?: string;
+    error?: string;
+    errorCode?: string;
+  } | undefined;
   if (!json?.ok) {
-    return { ok: false, error: formatGasError(json?.error) };
+    return { ok: false, error: formatGasError(json?.error, json?.errorCode) };
   }
   return {
     ok: true,
-    message: json.message || 'Vsi 4 zavihki Google Preglednice so pripravljeni.',
+    message: json.message || 'Vsi 5 zavihkov Google Preglednice so pripravljeni.',
   };
 }
 
@@ -707,6 +774,8 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
   users?: UserAccount[];
   children?: ChildRecord[];
   history?: AuditEvent[];
+  projects?: SkiProject[];
+  assignments?: InstructorProjectAssignment[];
   readOnlyMode?: boolean;
   warning?: string;
   error?: string;
@@ -734,8 +803,6 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
     };
   }
 
-  // If the user pasted a regular Google Spreadsheet URL instead of an Apps Script /exec URL,
-  // attempt a clean read-only sync of the 4 standard tabs via our backend proxy, or guide them clearly.
   if (kind === 'spreadsheet') {
     const sheetId = extractSpreadsheetId(trimmedUrl);
     if (!sheetId) {
@@ -753,11 +820,12 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
       return { ok: true as const, rows: parseCsvToObjects(res.text || '') };
     };
 
-    const [otrociRes, uporabnikiRes, stanjeRes, zgodovinaRes] = await Promise.all([
+    const [otrociRes, uporabnikiRes, stanjeRes, zgodovinaRes, projektiRes] = await Promise.all([
       fetchTab('Otroci'),
       fetchTab('Uporabniki'),
       fetchTab('Trenutno_Stanje'),
       fetchTab('Zgodovina_Dogodkov'),
+      fetchTab('Projekti'),
     ]);
 
     if (!otrociRes.ok) {
@@ -781,7 +849,7 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
       return {
         ok: false,
         error:
-          'V tej Google Preglednici ni zavihkov ŠtefŠole (Otroci, Uporabniki, Trenutno_Stanje, Zgodovina_Dogodkov). Če želite uvoziti svoj seznam otrok, uporabite gumb "Uvoz otrok" na Nadzorni plošči; za sinhronizacijo pa namestite Code.gs (Apps Script /exec).',
+          'V tej Google Preglednici ni zavihkov ŠtefŠole (Otroci, Uporabniki, Trenutno_Stanje, Zgodovina_Dogodkov, Projekti). Če želite uvoziti svoj seznam otrok, uporabite gumb "Uvoz otrok" na Nadzorni plošči; za sinhronizacijo pa namestite Code.gs (Apps Script /exec).',
       };
     }
 
@@ -790,6 +858,7 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
       Uporabniki: uporabnikiRes.ok ? uporabnikiRes.rows : [],
       Trenutno_Stanje: stanjeRes.ok ? stanjeRes.rows : [],
       Zgodovina_Dogodkov: zgodovinaRes.ok ? zgodovinaRes.rows : [],
+      Projekti: projektiRes.ok ? projektiRes.rows : [],
     });
 
     return {
@@ -829,19 +898,34 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
     const json = proxyRes.data as {
       ok: boolean;
       error?: string;
+      errorCode?: string;
       data?: {
         Otroci: Record<string, string>[];
         Uporabniki: Record<string, string>[];
         Trenutno_Stanje: Record<string, string>[];
         Zgodovina_Dogodkov: Record<string, string>[];
+        Projekti?: Record<string, string>[];
       };
+      otroci?: Record<string, string>[];
+      uporabniki?: Record<string, string>[];
+      trenutnoStanje?: Record<string, string>[];
+      zgodovina?: Record<string, string>[];
+      projekti?: Record<string, string>[];
     };
 
-    if (!json?.ok || !json.data) {
-      return { ok: false, error: formatGasError(json?.error) };
+    if (!json?.ok) {
+      return { ok: false, error: formatGasError(json?.error, json?.errorCode) };
     }
 
-    const mapped = mapSheetsTablesToRecords(json.data);
+    const tables = json.data || {
+      Otroci: json.otroci || [],
+      Uporabniki: json.uporabniki || [],
+      Trenutno_Stanje: json.trenutnoStanje || [],
+      Zgodovina_Dogodkov: json.zgodovina || [],
+      Projekti: json.projekti || [],
+    };
+
+    const mapped = mapSheetsTablesToRecords(tables);
     return { ok: true, ...mapped };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Napaka omrežja' };
@@ -851,7 +935,8 @@ export async function fetchFromGoogleSheets(config: SchoolConfig): Promise<{
 export async function pushQueueToGoogleSheets(
   config: SchoolConfig,
   queue: OfflineQueueItem[],
-): Promise<{ ok: boolean; skippedReadOnly?: boolean; error?: string }> {
+  sessionToken?: string | null,
+): Promise<{ ok: boolean; skippedReadOnly?: boolean; error?: string; errorCode?: string }> {
   const trimmedUrl = config.gasWebAppUrl.trim();
   if (!trimmedUrl || queue.length === 0) {
     return { ok: true };
@@ -859,7 +944,6 @@ export async function pushQueueToGoogleSheets(
 
   const kind = classifyGoogleUrl(trimmedUrl);
   if (kind === 'spreadsheet') {
-    // Direct Google Sheet URLs are read-only; keep queue local and allow pull to proceed with warning
     return { ok: true, skippedReadOnly: true };
   }
   if (kind === 'gas_editor') {
@@ -891,10 +975,13 @@ export async function pushQueueToGoogleSheets(
     payload: {
       action: 'batch_sync',
       secret: config.appSecret.trim(),
+      sessionToken: sessionToken || '',
       events: queue.map((item) => ({
         ...item.payload,
-        action: item.action,
+        id: item.id,
         clientEventId: item.id,
+        action: item.action,
+        payload: item.payload,
       })),
     },
   });
@@ -906,20 +993,28 @@ export async function pushQueueToGoogleSheets(
   const json = proxyRes.data as {
     ok?: boolean;
     error?: string;
-    results?: Array<{ ok?: boolean; error?: string; action?: string }>;
+    errorCode?: string;
+    results?: Array<{ ok?: boolean; error?: string; errorCode?: string; action?: string }>;
   } | undefined;
 
   if (!json?.ok) {
-    return { ok: false, error: formatGasError(json?.error) };
+    return {
+      ok: false,
+      errorCode: json?.errorCode,
+      error: formatGasError(json?.error, json?.errorCode),
+    };
   }
 
-  // Older Code.gs versions returned top-level ok: true even when individual batch events failed!
   if (Array.isArray(json.results)) {
     const failedEvent = json.results.find((r) => r && r.ok === false);
     if (failedEvent) {
       return {
         ok: false,
-        error: formatGasError(failedEvent.error || 'Zapis dogodka v Google Sheets ni uspel.'),
+        errorCode: failedEvent.errorCode,
+        error: formatGasError(
+          failedEvent.error || 'Zapis dogodka v Google Sheets ni uspel.',
+          failedEvent.errorCode,
+        ),
       };
     }
   }
@@ -930,7 +1025,7 @@ export async function pushQueueToGoogleSheets(
 export async function authenticateWithGoogleSheets(
   config: SchoolConfig,
   credentials: { pin?: string; username?: string; password?: string },
-): Promise<{ ok: boolean; user?: UserAccount; error?: string }> {
+): Promise<{ ok: boolean; user?: UserAccount; sessionToken?: string; error?: string }> {
   const trimmedUrl = config.gasWebAppUrl.trim();
   if (!trimmedUrl || classifyGoogleUrl(trimmedUrl) !== 'gas_exec') {
     return { ok: false, error: 'Google Apps Script URL (/exec) ni nastavljen.' };
@@ -956,15 +1051,21 @@ export async function authenticateWithGoogleSheets(
   const json = proxyRes.data as {
     ok?: boolean;
     error?: string;
-    user?: Record<string, string>;
+    errorCode?: string;
+    sessionToken?: string;
+    user?: Record<string, string | number | boolean>;
   } | undefined;
 
   if (!json?.ok || !json.user) {
-    return { ok: false, error: formatGasError(json?.error || 'Napačni prijavni podatki ali PIN.') };
+    return {
+      ok: false,
+      error: formatGasError(json?.error || 'Napačni prijavni podatki ali PIN.', json?.errorCode),
+    };
   }
 
   const u = json.user;
-  const serverPinHash = (u.PIN_Hash || '').trim();
+  const str = (v: unknown, fb = '') => (v !== undefined && v !== null ? String(v) : fb);
+  const serverPinHash = str(u.PIN_Hash).trim();
   const offlinePinHash = isHashedCredential(serverPinHash)
     ? serverPinHash
     : credentials.pin?.trim()
@@ -975,23 +1076,53 @@ export async function authenticateWithGoogleSheets(
     : undefined;
 
   const account: UserAccount = {
-    id: u.ID_Uporabnika || `USR-${Date.now()}`,
-    username: u.Uporabnisko_Ime || credentials.username?.trim().toLowerCase() || '',
+    id: str(u.id || u.ID_Uporabnika) || `USR-${Date.now()}`,
+    username: str(u.username || u.Uporabnisko_Ime) || credentials.username?.trim().toLowerCase() || '',
     password: '',
     pin: '',
     passwordHash: offlinePasswordHash,
     pinHash: offlinePinHash,
-    fullName: u.Ime_Priimek || u.Uporabnisko_Ime || 'Uporabnik',
-    role: normalizeRole(u.Vloga),
-    phone: u.Telefon || '',
-    currentSlope: u.Trenutna_Proga || 'Otroški poligon',
-    groupName: u.Skupina || '',
-    groupLevel: u.Nivo_Skupine ? normalizeSkill(u.Nivo_Skupine) : undefined,
-    hourlyRateEur: u.Urna_Postavka ? Number(u.Urna_Postavka) || 25 : 25,
-    active: u.Aktiven ? parseBoolYesNo(u.Aktiven) : true,
+    fullName: str(u.fullName || u.Ime_Priimek || u.username || u.Uporabnisko_Ime) || 'Uporabnik',
+    role: normalizeRole(str(u.role || u.Vloga)),
+    phone: str(u.phone || u.Telefon),
+    currentSlope: str(u.currentSlope || u.Trenutna_Proga) || 'Otroški poligon',
+    groupName: str(u.groupName || u.Skupina),
+    groupLevel: str(u.groupLevel || u.Nivo_Skupine)
+      ? normalizeSkill(str(u.groupLevel || u.Nivo_Skupine))
+      : undefined,
+    hourlyRateEur: Number(u.hourlyRateEur ?? u.Urna_Postavka) || 25,
+    active:
+      typeof u.active === 'boolean'
+        ? u.active
+        : u.Aktiven
+          ? parseBoolYesNo(str(u.Aktiven))
+          : true,
   };
 
-  return { ok: true, user: account };
+  return { ok: true, user: account, sessionToken: json.sessionToken };
 }
+
+export async function logoutFromGoogleSheets(
+  config: SchoolConfig,
+  sessionToken?: string | null,
+): Promise<void> {
+  const trimmedUrl = config.gasWebAppUrl.trim();
+  if (!trimmedUrl || !sessionToken || classifyGoogleUrl(trimmedUrl) !== 'gas_exec') return;
+  try {
+    await callGoogleProxy({
+      url: trimmedUrl,
+      method: 'POST',
+      expect: 'json',
+      payload: {
+        action: 'logout',
+        secret: config.appSecret.trim(),
+        sessionToken,
+      },
+    });
+  } catch {
+    // Best-effort token revocation
+  }
+}
+
 
 

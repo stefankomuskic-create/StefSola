@@ -1,4 +1,4 @@
-import type { ChildRecord, DailyGroupSubstitution, UserAccount } from '../types/skiSchool';
+import type { ChildRecord, DailyGroupSubstitution, Language, UserAccount } from '../types/skiSchool';
 
 const MONTHS_SL_SHORT = [
   'jan',
@@ -14,6 +14,25 @@ const MONTHS_SL_SHORT = [
   'nov',
   'dec',
 ] as const;
+
+const MONTHS_EN_SHORT = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+] as const;
+
+function getMonthAbbr(monthIdx: number, lang: Language = 'sl'): string | undefined {
+  return lang === 'en' ? MONTHS_EN_SHORT[monthIdx] : MONTHS_SL_SHORT[monthIdx];
+}
 
 const MONTH_NAME_TO_NUM: Record<string, number> = {
   jan: 1,
@@ -37,19 +56,19 @@ const MONTH_NAME_TO_NUM: Record<string, number> = {
 /**
  * Formats an ISO date ("YYYY-MM-DD") or timestamp ("YYYY-MM-DD HH:mm:ss") as "DDdec", "DDjan", etc.
  */
-export function formatDateDDMM(input: string | undefined | null): string {
+export function formatDateDDMM(input: string | undefined | null, lang: Language = 'sl'): string {
   if (!input) return '—';
   const trimmed = input.trim();
   const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (isoMatch) {
     const monthIdx = Number(isoMatch[2]) - 1;
-    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || isoMatch[2];
+    const monthAbbr = getMonthAbbr(monthIdx, lang) || isoMatch[2];
     return `${isoMatch[3]}${monthAbbr}`;
   }
   const dotMatch = trimmed.match(/^(\d{1,2})[.\s/-](\d{1,2})/);
   if (dotMatch) {
     const monthIdx = Number(dotMatch[2]) - 1;
-    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || dotMatch[2].padStart(2, '0');
+    const monthAbbr = getMonthAbbr(monthIdx, lang) || dotMatch[2].padStart(2, '0');
     return `${dotMatch[1].padStart(2, '0')}${monthAbbr}`;
   }
   return trimmed;
@@ -58,13 +77,13 @@ export function formatDateDDMM(input: string | undefined | null): string {
 /**
  * Formats a birth date ("YYYY-MM-DD") as "14mar 2019".
  */
-export function formatBirthDate(input: string | undefined | null): string {
+export function formatBirthDate(input: string | undefined | null, lang: Language = 'sl'): string {
   if (!input) return '—';
   const trimmed = input.trim();
   const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (isoMatch) {
     const monthIdx = Number(isoMatch[2]) - 1;
-    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || isoMatch[2];
+    const monthAbbr = getMonthAbbr(monthIdx, lang) || isoMatch[2];
     return `${isoMatch[3]}${monthAbbr} ${isoMatch[1]}`;
   }
   return trimmed;
@@ -90,9 +109,13 @@ export function calculateAgeFromBirthDate(birthDateIso: string, fallbackAge = 7)
 /**
  * Formats a date range ("YYYY-MM-DD", "YYYY-MM-DD") as "05dec – 09dec" (or single "05dec" if same day).
  */
-export function formatDateRangeDDMM(startIso: string, endIso: string): string {
-  const s = formatDateDDMM(startIso);
-  const e = formatDateDDMM(endIso);
+export function formatDateRangeDDMM(
+  startIso: string,
+  endIso: string,
+  lang: Language = 'sl',
+): string {
+  const s = formatDateDDMM(startIso, lang);
+  const e = formatDateDDMM(endIso, lang);
   if (!endIso || startIso === endIso) return s;
   return `${s} – ${e}`;
 }
@@ -101,7 +124,7 @@ export function formatDateRangeDDMM(startIso: string, endIso: string): string {
  * Formats a list of sorted ISO dates compactly, e.g. ["2026-12-05","2026-12-06","2026-12-07"] -> "05dec–07dec"
  * or non-contiguous dates -> "05dec, 07dec–09dec".
  */
-export function formatCompactDatesList(dates: string[]): string {
+export function formatCompactDatesList(dates: string[], lang: Language = 'sl'): string {
   if (!dates || dates.length === 0) return '—';
   const sorted = [...new Set(dates)].sort();
   const segments: [string, string][] = [];
@@ -121,23 +144,25 @@ export function formatCompactDatesList(dates: string[]): string {
   segments.push([segStart, prev]);
 
   return segments
-    .map(([s, e]) => (s === e ? formatDateDDMM(s) : `${formatDateDDMM(s)}–${formatDateDDMM(e)}`))
+    .map(([s, e]) =>
+      s === e ? formatDateDDMM(s, lang) : `${formatDateDDMM(s, lang)}–${formatDateDDMM(e, lang)}`,
+    )
     .join(', ');
 }
 
 /**
  * Formats a timestamp ("YYYY-MM-DD HH:mm:ss") as "05dec · 08:48".
  */
-export function formatTimestampDDMM(ts: string | undefined | null): string {
+export function formatTimestampDDMM(ts: string | undefined | null, lang: Language = 'sl'): string {
   if (!ts) return '—';
   const trimmed = ts.trim();
   const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
   if (match) {
     const monthIdx = Number(match[2]) - 1;
-    const monthAbbr = MONTHS_SL_SHORT[monthIdx] || match[2];
+    const monthAbbr = getMonthAbbr(monthIdx, lang) || match[2];
     return `${match[3]}${monthAbbr} · ${match[4]}`;
   }
-  return formatDateDDMM(trimmed);
+  return formatDateDDMM(trimmed, lang);
 }
 
 /**
@@ -332,7 +357,12 @@ export function computeInstructorPayroll(
 
     const cashPayments = childrenList.filter((c) => {
       if (!c.paid || c.paymentMethod !== 'GOTOVINA') return false;
-      if (c.paidByInstructorId !== instructor.id) return false;
+      const matchesId = c.paidByInstructorId === instructor.id;
+      const matchesNameFallback =
+        !c.paidByInstructorId &&
+        Boolean(c.paidByInstructorName) &&
+        c.paidByInstructorName.trim().toLowerCase() === instructor.fullName.trim().toLowerCase();
+      if (!matchesId && !matchesNameFallback) return false;
       const paidDateIso = c.paidAt ? c.paidAt.slice(0, 10) : c.startDate;
       return paidDateIso >= startIso && paidDateIso <= endIso;
     });

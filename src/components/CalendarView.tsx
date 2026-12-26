@@ -574,7 +574,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             {child.fullName}
                           </span>
                           <span className="font-mono text-[11px] text-slate-400">
-                            {child.age}l · {formatBirthDate(child.birthDate)}
+                            {child.age}{lang === 'sl' ? 'l' : 'y'} · {formatBirthDate(child.birthDate, lang)}
                           </span>
                         </div>
 
@@ -584,7 +584,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           </span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className="font-mono tabular-nums font-semibold text-[#0B1B2B]">
-                            {formatDateRangeDDMM(child.startDate, child.endDate)}
+                            {formatDateRangeDDMM(child.startDate, child.endDate, lang)}
                           </span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span

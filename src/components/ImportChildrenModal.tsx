@@ -130,9 +130,11 @@ function parseSlot(raw: string, fallback: ScheduleSlot): ScheduleSlot {
 
 function parsePaidFlag(raw: string): boolean {
   const s = raw.trim().toUpperCase();
-  if (!s) return true;
-  if (s === 'NE' || s === 'NO' || s === 'FALSE' || s === '0' || s === 'NEPLACANO') return false;
-  return true;
+  if (!s) return false;
+  if (s === 'DA' || s === 'YES' || s === 'TRUE' || s === '1' || s === 'PLACANO' || s === 'PLAČANO' || s === 'PAID') {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -182,10 +184,14 @@ function buildGoogleSheetsCsvUrl(rawUrl: string): string | null {
 
 interface AnalyzedRow {
   rowKey: string;
+  lineNumber: number;
+  rawLine: string;
   incoming: ImportedChildInput;
   duplicateOf: ChildRecord | null;
   duplicateReason: string;
   isBatchDuplicate: boolean;
+  isInvalid: boolean;
+  validationErrors: string[];
 }
 
 export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
@@ -280,75 +286,114 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
 
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
+      const hasDelimiter = line.includes('\t') || line.includes(';') || line.includes(',');
       // Skip header row if present
-      if (/^(ime|id_otroka|full\s*name|name)/i.test(line) && (line.includes(',') || line.includes(';') || line.includes('\t'))) {
+      if (/^(ime|id_otroka|full\s*name|name)/i.test(line) && hasDelimiter) {
         continue;
       }
 
       const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : ',';
-      const cols = splitDelimitedLine(line, delimiter);
+      const cols = hasDelimiter ? splitDelimitedLine(line, delimiter) : [line.trim()];
 
       // Support both 9-11 column import format and full Google Sheets "Otroci" export (where col[0] starts with OTR-)
       const isOtrociTabFormat = /^OTR-/i.test(cols[0] || '');
-      const fullName = isOtrociTabFormat ? cols[1] || '' : cols[0] || '';
-      if (!fullName) continue;
+      const fullName = (isOtrociTabFormat ? cols[1] || '' : cols[0] || '').trim();
+      const validationErrors: string[] = [];
 
-      let age = 7;
-      let skillLevel: SkillLevel = defaultLevel;
-      let parentName = lang === 'sl' ? 'Starš (uvoz)' : 'Parent (import)';
-      let parentPhone = '';
-      let slot: ScheduleSlot = defaultSlot;
-      let startDate = defaultStartDate;
-      let endDate = defaultEndDate;
-      let note = '';
-      let priceEur = estimateDefaultPriceEur(defaultSlot);
-      let paid = true;
-
-      if (isOtrociTabFormat) {
-        // Columns from "Otroci" tab: ID, Ime, Starost, Stars, Telefon, Sekundarni, Stopnja, Izposoja, Zdravje, Sedeznica, Diploma, Skupina, Zacetek, Konec, Termin, Od, Do, Placano, Karta, Cena
-        age = Number(cols[2]) || 7;
-        parentName = cols[3] || parentName;
-        parentPhone = cols[4] || '';
-        skillLevel = parseSkillLevel(cols[6] || '', defaultLevel);
-        note = cols[8] || cols[10] || '';
-        startDate = parseFlexibleDateToIso(cols[12] || '', defaultStartDate);
-        endDate = parseFlexibleDateToIso(cols[13] || '', defaultEndDate);
-        slot = parseSlot(cols[14] || '', defaultSlot);
-        paid = parsePaidFlag(cols[17] || 'DA');
-        priceEur = Number(cols[19]) || estimateDefaultPriceEur(slot);
-      } else {
-        // Simple Google Sheets / CSV format:
-        // Ime Priimek | Starost | Nivo | Starš | Telefon | Termin | Od (DD MM) | Do (DD MM) | Opomba | Cena € | Plačano
-        age = Number(cols[1]) || 7;
-        skillLevel = parseSkillLevel(cols[2] || '', defaultLevel);
-        parentName = cols[3] || parentName;
-        parentPhone = cols[4] || '';
-        slot = parseSlot(cols[5] || '', defaultSlot);
-        startDate = parseFlexibleDateToIso(cols[6] || '', defaultStartDate);
-        endDate = parseFlexibleDateToIso(cols[7] || '', defaultEndDate);
-        note = cols[8] || '';
-        priceEur = Number(cols[9]) || estimateDefaultPriceEur(slot);
-        paid = cols[10] !== undefined && cols[10] !== '' ? parsePaidFlag(cols[10]) : true;
+      if (!hasDelimiter || cols.length < 2) {
+        validationErrors.push(
+          lang === 'sl'
+            ? 'Manjkajo stolpci — ločite podatke s tabulatorjem, vejico ali podpičjem'
+            : 'Missing columns — separate fields with tab, comma, or semicolon',
+        );
+      }
+      if (!fullName || fullName.length < 2) {
+        validationErrors.push(
+          lang === 'sl' ? 'Manjka ime in priimek otroka' : 'Missing child full name',
+        );
       }
 
+      const rawAge = (isOtrociTabFormat ? cols[2] : cols[1])?.trim() || '';
+      const rawSkill = (isOtrociTabFormat ? cols[6] : cols[2])?.trim() || '';
+      const rawParentName = (isOtrociTabFormat ? cols[3] : cols[3])?.trim() || '';
+      const rawParentPhone = (isOtrociTabFormat ? cols[4] : cols[4])?.trim() || '';
+      const rawSlot = (isOtrociTabFormat ? cols[14] : cols[5])?.trim() || '';
+      const rawStart = (isOtrociTabFormat ? cols[12] : cols[6])?.trim() || '';
+      const rawEnd = (isOtrociTabFormat ? cols[13] : cols[7])?.trim() || '';
+      const rawNote = isOtrociTabFormat
+        ? (cols[8] || cols[10] || '').trim()
+        : (cols[8] || '').trim();
+      const rawPrice = (isOtrociTabFormat ? cols[19] : cols[9])?.trim() || '';
+      const rawPaid = (isOtrociTabFormat ? cols[17] : cols[10])?.trim() || '';
+
+      const parsedAge = rawAge !== '' ? Number(rawAge) : NaN;
+      const ageValid = Number.isInteger(parsedAge) && parsedAge >= 2 && parsedAge <= 25;
+      if (!ageValid) {
+        validationErrors.push(
+          lang === 'sl'
+            ? 'Manjka ali neveljavna starost (2–25)'
+            : 'Missing or invalid age (2–25)',
+        );
+      }
+
+      const phoneDigits = rawParentPhone.replace(/\D/g, '');
+      const hasValidPhone = phoneDigits.length >= 6;
+      const hasParentName = rawParentName.length >= 2;
+
+      if (!hasParentName && !hasValidPhone) {
+        validationErrors.push(
+          lang === 'sl'
+            ? 'Manjka ime starša ali veljavna telefonska številka'
+            : 'Missing parent name or valid phone number',
+        );
+      } else if (rawParentPhone && !hasValidPhone) {
+        validationErrors.push(
+          lang === 'sl'
+            ? 'Neveljavna telefonska številka starša'
+            : 'Invalid parent phone number',
+        );
+      }
+
+      const slot: ScheduleSlot = parseSlot(rawSlot, defaultSlot);
+      const skillLevel: SkillLevel = parseSkillLevel(rawSkill, defaultLevel);
+      let startDate = parseFlexibleDateToIso(rawStart, defaultStartDate);
+      let endDate = parseFlexibleDateToIso(rawEnd, defaultEndDate);
       if (endDate < startDate) endDate = startDate;
+
+      let priceEur = 0;
+      if (rawPrice !== '') {
+        const cleanedPrice = Number(rawPrice.replace(',', '.').replace(/[^\d.-]/g, ''));
+        if (!Number.isFinite(cleanedPrice) || cleanedPrice < 0) {
+          validationErrors.push(
+            lang === 'sl' ? 'Neveljavna cena (€)' : 'Invalid price (€)',
+          );
+        } else {
+          priceEur = cleanedPrice;
+        }
+      } else if (validationErrors.length === 0) {
+        priceEur = estimateDefaultPriceEur(slot);
+      }
+
+      const paid = rawPaid !== '' ? parsePaidFlag(rawPaid) : false;
+      const isInvalid = validationErrors.length > 0;
+      const age = ageValid ? parsedAge : 0;
       const preset = SCHEDULE_SLOT_PRESETS[slot];
-      const estimatedBirthYear = new Date().getFullYear() - age;
-      const birthDate = `${estimatedBirthYear}-05-15`;
+      const estimatedBirthYear = ageValid ? new Date().getFullYear() - age : new Date().getFullYear();
+      const birthDate = ageValid ? `${estimatedBirthYear}-05-15` : '';
 
       const incoming: ImportedChildInput = {
-        fullName,
+        fullName: fullName || line,
         age,
         birthDate,
         projectId: selectedProjectId,
-        parentName,
-        parentPhone: parentPhone || '+38641000000',
+        parentName: rawParentName,
+        parentPhone: rawParentPhone,
         secondaryPhone: '',
         skillLevel,
-        rentalEquipment: /izposoj|rental/i.test(note),
-        medicalNote: /alerg|astm|epipen|sladkor|očal/i.test(note) ? note : '',
-        chairliftEscort: age <= 6,
-        diplomaNote: note,
+        rentalEquipment: /izposoj|rental/i.test(rawNote),
+        medicalNote: /alerg|astm|epipen|sladkor|očal/i.test(rawNote) ? rawNote : '',
+        chairliftEscort: ageValid && age <= 6,
+        diplomaNote: rawNote,
         groupName: lang === 'sl' ? 'Čaka razporeditev' : 'Awaiting assignment',
         currentInstructorId: '',
         currentInstructorName: '',
@@ -370,38 +415,43 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
         paymentNote: '',
       };
 
-      // Detect duplicate against existing roster
-      const normName = normalizeName(fullName);
+      // Detect duplicate against existing roster (only for valid rows)
+      const normName = normalizeName(fullName || line);
       const normFirst = normName.split(' ')[0] || '';
-      const normPhone = normalizePhoneDigits(parentPhone);
+      const normPhone = normalizePhoneDigits(rawParentPhone);
 
       let duplicateOf: ChildRecord | null = null;
       let duplicateReason = '';
+      let isBatchDuplicate = false;
 
-      for (const existing of existingChildren) {
-        const exName = normalizeName(existing.fullName);
-        const exFirst = exName.split(' ')[0] || '';
-        const exPhone = normalizePhoneDigits(existing.parentPhone);
+      if (!isInvalid) {
+        for (const existing of existingChildren) {
+          const exName = normalizeName(existing.fullName);
+          const exFirst = exName.split(' ')[0] || '';
+          const exPhone = normalizePhoneDigits(existing.parentPhone);
 
-        if (exName === normName) {
-          duplicateOf = existing;
-          duplicateReason =
-            lang === 'sl' ? 'Enako ime in priimek' : 'Exact name match';
-          break;
+          if (exName === normName) {
+            duplicateOf = existing;
+            duplicateReason =
+              lang === 'sl' ? 'Enako ime in priimek' : 'Exact name match';
+            break;
+          }
+          if (normPhone.length >= 7 && exPhone === normPhone && exFirst === normFirst) {
+            duplicateOf = existing;
+            duplicateReason =
+              lang === 'sl' ? 'Enak telefon starša in ime' : 'Same parent phone & first name';
+            break;
+          }
         }
-        if (normPhone.length >= 7 && exPhone === normPhone && exFirst === normFirst) {
-          duplicateOf = existing;
-          duplicateReason =
-            lang === 'sl' ? 'Enak telefon starša in ime' : 'Same parent phone & first name';
-          break;
-        }
+
+        isBatchDuplicate = !duplicateOf && seenBatchNames.has(normName);
+        seenBatchNames.add(normName);
       }
-
-      const isBatchDuplicate = !duplicateOf && seenBatchNames.has(normName);
-      seenBatchNames.add(normName);
 
       results.push({
         rowKey: `${idx}-${normName}`,
+        lineNumber: idx + 1,
+        rawLine: line,
         incoming,
         duplicateOf,
         duplicateReason: isBatchDuplicate
@@ -410,6 +460,8 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
             : 'Duplicate within import list'
           : duplicateReason,
         isBatchDuplicate,
+        isInvalid,
+        validationErrors,
       });
     }
 
@@ -427,6 +479,7 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
   ]);
 
   const getDecision = (row: AnalyzedRow): DuplicateDecision => {
+    if (row.isInvalid) return 'skip';
     if (decisions[row.rowKey]) return decisions[row.rowKey];
     if (row.duplicateOf) return 'merge';
     if (row.isBatchDuplicate) return 'skip';
@@ -437,24 +490,31 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
     setDecisions((prev) => ({ ...prev, [rowKey]: decision }));
   };
 
-  const duplicateRows = analyzedRows.filter((r) => r.duplicateOf || r.isBatchDuplicate);
+  const invalidRows = analyzedRows.filter((r) => r.isInvalid);
+  const duplicateRows = analyzedRows.filter((r) => !r.isInvalid && (r.duplicateOf || r.isBatchDuplicate));
 
   const summary = useMemo(() => {
     let toCreate = 0;
     let toMerge = 0;
     let toSkip = 0;
+    let invalidCount = 0;
     for (const row of analyzedRows) {
+      if (row.isInvalid) {
+        invalidCount += 1;
+        continue;
+      }
       const d = getDecision(row);
       if (d === 'merge' && row.duplicateOf) toMerge += 1;
       else if (d === 'skip') toSkip += 1;
       else toCreate += 1;
     }
-    return { toCreate, toMerge, toSkip };
+    return { toCreate, toMerge, toSkip, invalidCount };
   }, [analyzedRows, decisions]);
 
   const handleSetAllDuplicatesMerge = () => {
     const next: Record<string, DuplicateDecision> = { ...decisions };
     for (const row of analyzedRows) {
+      if (row.isInvalid) continue;
       if (row.duplicateOf) next[row.rowKey] = 'merge';
       else if (row.isBatchDuplicate) next[row.rowKey] = 'skip';
     }
@@ -493,6 +553,7 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
     const toMerge: MergeChildProposal[] = [];
 
     for (const row of analyzedRows) {
+      if (row.isInvalid) continue;
       const d = getDecision(row);
       if (d === 'skip') continue;
       if (d === 'merge' && row.duplicateOf) {
@@ -510,7 +571,14 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px]"
+    >
       <div className="w-full sm:max-w-3xl max-h-[93vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl">
         <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm px-5 pt-4 pb-3 border-b border-slate-100 flex items-start justify-between gap-3">
           <div>
@@ -642,7 +710,7 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
                 >
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({p.location} · {formatDateRangeDDMM(p.startDate, p.endDate)})
+                      {p.name} ({p.location} · {formatDateRangeDDMM(p.startDate, p.endDate, lang)})
                     </option>
                   ))}
                 </select>
@@ -683,7 +751,7 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  {lang === 'sl' ? 'Od' : 'Start'} ({formatDateRangeDDMM(defaultStartDate, defaultStartDate)})
+                  {lang === 'sl' ? 'Od' : 'Start'} ({formatDateRangeDDMM(defaultStartDate, defaultStartDate, lang)})
                 </label>
                 <input
                   type="date"
@@ -697,7 +765,7 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  {lang === 'sl' ? 'Do' : 'End'} ({formatDateRangeDDMM(defaultEndDate, defaultEndDate)})
+                  {lang === 'sl' ? 'Do' : 'End'} ({formatDateRangeDDMM(defaultEndDate, defaultEndDate, lang)})
                 </label>
                 <input
                   type="date"
@@ -774,6 +842,27 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
             />
           </div>
 
+          {/* INVALID ROWS WARNING BANNER */}
+          {invalidRows.length > 0 && (
+            <div className="rounded-2xl bg-red-50 border-2 border-red-300 p-3.5 space-y-1">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-sm font-extrabold text-red-950">
+                    {lang === 'sl'
+                      ? `Zaznane neveljavne ali nepopolne vrstice (${invalidRows.length}) — izključene iz uvoza`
+                      : `Invalid or incomplete rows detected (${invalidRows.length}) — excluded from import`}
+                  </div>
+                  <p className="text-xs text-red-900">
+                    {lang === 'sl'
+                      ? 'Sistem ne izmišlja manjkajoče starosti, kontaktov staršev ali plačil. Popravite vrstice z napako ali uvozite samo veljavne zapise.'
+                      : 'The system never invents missing ages, parent contacts, or payment flags. Fix invalid rows above or import only the valid rows.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* DUPLICATE DETECTION & MERGE PROPOSAL BANNER */}
           {duplicateRows.length > 0 && (
             <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-3.5 space-y-2.5">
@@ -805,14 +894,14 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
             </div>
           )}
 
-          {/* Live Analyzed Preview with Per-Row Merge Controls */}
+          {/* Live Analyzed Preview with Per-Row Merge & Validation Controls */}
           {analyzedRows.length > 0 && (
             <div className="rounded-xl border border-slate-200 overflow-hidden">
               <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#0B1B2B]">
                 <span>
                   {lang === 'sl' ? 'Predogled uvoza' : 'Import Preview'} ({analyzedRows.length})
                 </span>
-                <div className="flex items-center gap-3 font-mono text-[11px]">
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
                   <span className="text-[#15803D]">+{summary.toCreate} {lang === 'sl' ? 'novih' : 'new'}</span>
                   {summary.toMerge > 0 && (
                     <span className="text-[#EA580C]">⇄ {summary.toMerge} merge</span>
@@ -820,11 +909,42 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
                   {summary.toSkip > 0 && (
                     <span className="text-slate-400">× {summary.toSkip} {lang === 'sl' ? 'preskoč.' : 'skip'}</span>
                   )}
+                  {summary.invalidCount > 0 && (
+                    <span className="text-red-700 font-extrabold">
+                      ! {summary.invalidCount} {lang === 'sl' ? 'neveljavnih' : 'invalid'}
+                    </span>
+                  )}
                 </div>
               </div>
 
               <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 text-xs">
                 {analyzedRows.map((row) => {
+                  if (row.isInvalid) {
+                    return (
+                      <div key={row.rowKey} className="p-3 bg-red-50/75 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-[11px] font-bold text-red-700">
+                              #{row.lineNumber}
+                            </span>
+                            <span className="font-mono font-bold text-red-950 break-all">
+                              {row.rawLine}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-extrabold text-red-700 bg-red-100 border border-red-300 px-2 py-0.5 rounded-md inline-flex items-center gap-1 shrink-0">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            {lang === 'sl' ? 'Neveljavna vrstica (izključena)' : 'Invalid row (excluded)'}
+                          </span>
+                        </div>
+                        <ul className="list-disc pl-5 text-[11px] font-semibold text-red-800 space-y-0.5">
+                          {row.validationErrors.map((errMsg, errIdx) => (
+                            <li key={errIdx}>{errMsg}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  }
+
                   const decision = getDecision(row);
                   const isDup = Boolean(row.duplicateOf || row.isBatchDuplicate);
 
@@ -845,7 +965,9 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
                             <span className="font-extrabold text-[#0B1B2B] text-sm">
                               {row.incoming.fullName}
                             </span>
-                            <span className="font-mono text-slate-500">{row.incoming.age}l</span>
+                            <span className="font-mono text-slate-500">
+                              {row.incoming.age}{lang === 'sl' ? 'l' : 'y'}
+                            </span>
                             <span
                               className={`font-bold ${
                                 row.incoming.skillLevel === 'Neznan'
@@ -856,15 +978,16 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
                               {translateSkillLevel(row.incoming.skillLevel, lang)}
                             </span>
                             <span className="font-mono text-slate-600">
-                              {formatDateRangeDDMM(row.incoming.startDate, row.incoming.endDate)} ·{' '}
+                              {formatDateRangeDDMM(row.incoming.startDate, row.incoming.endDate, lang)} ·{' '}
                               {translateScheduleSlot(row.incoming.scheduleSlot, lang)}
                             </span>
-                            <span className="font-mono font-bold text-[#0B1B2B]">
-                              {row.incoming.priceEur} € ({row.incoming.paid ? (lang === 'sl' ? 'Plačano' : 'Paid') : lang === 'sl' ? 'Neplačano' : 'Unpaid'})
+                            <span className="font-mono font-bold text-[#0B1B2B] whitespace-nowrap">
+                              {row.incoming.priceEur}&nbsp;€ ({row.incoming.paid ? (lang === 'sl' ? 'Plačano' : 'Paid') : lang === 'sl' ? 'Neplačano' : 'Unpaid'})
                             </span>
                           </div>
                           <div className="text-slate-500 mt-0.5">
-                            {row.incoming.parentName} · {row.incoming.parentPhone}
+                            {row.incoming.parentName || (lang === 'sl' ? 'Brez imena starša' : 'No parent name')}
+                            {row.incoming.parentPhone ? ` · ${row.incoming.parentPhone}` : ''}
                             {row.incoming.diplomaNote ? ` · ${row.incoming.diplomaNote}` : ''}
                           </div>
                         </div>
@@ -935,7 +1058,7 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
                                 </div>
                                 <div className="text-[#0B1B2B] font-semibold">
                                   {translateSkillLevel(row.duplicateOf.skillLevel, lang)} ·{' '}
-                                  {formatDateRangeDDMM(row.duplicateOf.startDate, row.duplicateOf.endDate)} ·{' '}
+                                  {formatDateRangeDDMM(row.duplicateOf.startDate, row.duplicateOf.endDate, lang)} ·{' '}
                                   {row.duplicateOf.currentInstructorName ||
                                     (lang === 'sl' ? 'Nerazporejen' : 'Unassigned')}
                                 </div>
@@ -951,7 +1074,7 @@ export const ImportChildrenModal: React.FC<ImportChildrenModalProps> = ({
                                       : row.duplicateOf.skillLevel,
                                     lang,
                                   )}{' '}
-                                  · {formatDateRangeDDMM(row.incoming.startDate, row.incoming.endDate)} ·{' '}
+                                  · {formatDateRangeDDMM(row.incoming.startDate, row.incoming.endDate, lang)} ·{' '}
                                   {row.duplicateOf.currentInstructorName ||
                                     (lang === 'sl' ? 'Ohrani status' : 'Keeps status')}
                                 </div>

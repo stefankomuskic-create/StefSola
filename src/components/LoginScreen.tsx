@@ -61,6 +61,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [pin, setPin] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [usernameError, setUsernameError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
@@ -133,15 +135,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     setSubmitting(true);
     try {
-      const localMatch = await findLocalUserByPin(cleanPin);
-      if (localMatch) {
-        clearFailedLoginAttempts();
-        setLockoutSec(0);
-        setError('');
-        onLogin(localMatch);
-        return;
-      }
-
       if (hasCloud && isOnline) {
         const res = await onCloudAuthenticate({ pin: cleanPin });
         if (res.ok && res.user) {
@@ -151,8 +144,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           onLogin(res.user);
           return;
         }
+        const localFallback = await findLocalUserByPin(cleanPin);
+        if (localFallback) {
+          clearFailedLoginAttempts();
+          setLockoutSec(0);
+          setError('');
+          onLogin(localFallback);
+          return;
+        }
         registerFailure(res.error);
         setTimeout(() => setPin(''), 350);
+        return;
+      }
+
+      const localMatch = await findLocalUserByPin(cleanPin);
+      if (localMatch) {
+        clearFailedLoginAttempts();
+        setLockoutSec(0);
+        setError('');
+        onLogin(localMatch);
         return;
       }
 
@@ -193,6 +203,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setError('');
     const cleanedUser = username.trim().toLowerCase();
     const cleanedPass = password.trim();
+
+    const nextUserErr = !cleanedUser
+      ? lang === 'sl'
+        ? 'Vnesite uporabniško ime.'
+        : 'Please enter your username.'
+      : '';
+    const nextPassErr = !cleanedPass
+      ? lang === 'sl'
+        ? 'Vnesite geslo.'
+        : 'Please enter your password.'
+      : '';
+
+    setUsernameError(nextUserErr);
+    setPasswordError(nextPassErr);
+
+    if (nextUserErr || nextPassErr) {
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -386,6 +414,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               onClick={() => {
                 setMode('pin');
                 setError('');
+                setUsernameError('');
+                setPasswordError('');
               }}
               className={`min-h-[48px] rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 transition whitespace-nowrap ${
                 mode === 'pin'
@@ -401,6 +431,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               onClick={() => {
                 setMode('password');
                 setError('');
+                setUsernameError('');
+                setPasswordError('');
               }}
               className={`min-h-[48px] rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 transition whitespace-nowrap ${
                 mode === 'password'
@@ -526,39 +558,65 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               )}
             </div>
           ) : (
-            <form onSubmit={(e) => void handlePasswordSubmit(e)} className="space-y-4">
+            <form onSubmit={(e) => void handlePasswordSubmit(e)} noValidate className="space-y-4">
               <div>
-                <label className="block text-sm font-semibold text-[#0B1B2B] mb-1.5">
+                <label htmlFor="login-username" className="block text-sm font-semibold text-[#0B1B2B] mb-1.5">
                   {t.usernameLabel}
                 </label>
                 <input
+                  id="login-username"
                   type="text"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (usernameError) setUsernameError('');
+                  }}
                   placeholder={isProduction ? 'admin' : 'marko'}
                   autoComplete="username"
                   disabled={submitting || (!isDemoMode && lockoutSec > 0)}
                   required
-                  className="w-full min-h-[52px] px-4 rounded-xl border border-slate-300 bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C] disabled:opacity-50"
+                  aria-invalid={Boolean(usernameError)}
+                  aria-describedby={usernameError ? 'login-username-error' : undefined}
+                  className={`w-full min-h-[52px] px-4 rounded-xl border bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C] disabled:opacity-50 ${
+                    usernameError ? 'border-red-500 bg-red-50/30' : 'border-slate-300'
+                  }`}
                 />
+                {usernameError && (
+                  <p id="login-username-error" role="alert" className="mt-1.5 text-xs font-semibold text-red-700">
+                    {usernameError}
+                  </p>
+                )}
               </div>
               <div>
-                <label className="block text-sm font-semibold text-[#0B1B2B] mb-1.5">
+                <label htmlFor="login-password" className="block text-sm font-semibold text-[#0B1B2B] mb-1.5">
                   {t.passwordLabel}
                 </label>
                 <div className="relative">
                   <input
+                    id="login-password"
                     type="password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (passwordError) setPasswordError('');
+                    }}
                     placeholder="••••••••"
                     autoComplete="current-password"
                     disabled={submitting || (!isDemoMode && lockoutSec > 0)}
                     required
-                    className="w-full min-h-[52px] px-4 rounded-xl border border-slate-300 bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C] disabled:opacity-50"
+                    aria-invalid={Boolean(passwordError)}
+                    aria-describedby={passwordError ? 'login-password-error' : undefined}
+                    className={`w-full min-h-[52px] px-4 rounded-xl border bg-white text-base text-[#0B1B2B] focus:outline-none focus:ring-2 focus:ring-[#EA580C] focus:border-[#EA580C] disabled:opacity-50 ${
+                      passwordError ? 'border-red-500 bg-red-50/30' : 'border-slate-300'
+                    }`}
                   />
                   <Lock className="w-4 h-4 text-slate-400 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
+                {passwordError && (
+                  <p id="login-password-error" role="alert" className="mt-1.5 text-xs font-semibold text-red-700">
+                    {passwordError}
+                  </p>
+                )}
               </div>
               <button
                 type="submit"

@@ -10,6 +10,7 @@ import {
   History,
   LayoutDashboard,
   LogOut,
+  MoreVertical,
   Mountain,
   RefreshCw,
   RotateCcw,
@@ -23,6 +24,7 @@ import { AcceptChildModal } from './components/AcceptChildModal';
 import { AddEditChildModal } from './components/AddEditChildModal';
 import { AddInstructorModal } from './components/AddInstructorModal';
 import { AuditHistoryView } from './components/AuditHistoryView';
+import { BulkCheckoutConfirmModal } from './components/BulkCheckoutConfirmModal';
 import { CalendarView } from './components/CalendarView';
 import { CashPaymentModal } from './components/CashPaymentModal';
 import { ChildDetailModal } from './components/ChildDetailModal';
@@ -67,6 +69,7 @@ import {
   loadLocalDatabase,
   loadSavedSession,
   loadSchoolConfig,
+  logoutFromGoogleSheets,
   pushQueueToGoogleSheets,
   resetDemoDatabase,
   saveDemoDatabase,
@@ -120,6 +123,8 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
     loadDemoModeFlag() ? loadDemoSession() : loadSavedSession(),
   );
+  // Server-issued Apps Script session token — held strictly in memory (never written to localStorage)
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<ActiveSection>(() => {
     const session = loadDemoModeFlag() ? loadDemoSession() : loadSavedSession();
     return session?.role === 'MANAGER' ? 'manager' : 'field';
@@ -138,6 +143,7 @@ export default function App() {
 
   // Modals
   const [handoverTargets, setHandoverTargets] = useState<ChildRecord[] | null>(null);
+  const [bulkCheckoutTargets, setBulkCheckoutTargets] = useState<ChildRecord[] | null>(null);
   const [progressTarget, setProgressTarget] = useState<ChildRecord | null>(null);
   const [scheduleTarget, setScheduleTarget] = useState<ChildRecord | null>(null);
   const [detailTargetId, setDetailTargetId] = useState<string | null>(null);
@@ -160,6 +166,8 @@ export default function App() {
   const [showNotificationsModal, setShowNotificationsModal] = useState(false);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
   const [managerExtNav, setManagerExtNav] = useState<ManagerExternalNavigation | null>(null);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
 
   const t = DICTIONARY[lang];
 
@@ -172,6 +180,118 @@ export default function App() {
     const timer = setTimeout(() => setToast(null), 4000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  // Close mobile header menu on outside click
+  useEffect(() => {
+    if (!showMobileMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setShowMobileMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showMobileMenu]);
+
+  // Global Escape key handler to close the topmost open modal or mobile header menu
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showMobileMenu) {
+        setShowMobileMenu(false);
+        return;
+      }
+      if (bulkCheckoutTargets) {
+        setBulkCheckoutTargets(null);
+        return;
+      }
+      if (cashPaymentTarget) {
+        setCashPaymentTarget(null);
+        return;
+      }
+      if (handoverTargets) {
+        setHandoverTargets(null);
+        return;
+      }
+      if (progressTarget) {
+        setProgressTarget(null);
+        return;
+      }
+      if (scheduleTarget) {
+        setScheduleTarget(null);
+        return;
+      }
+      if (detailTargetId) {
+        setDetailTargetId(null);
+        return;
+      }
+      if (showAddChildModal) {
+        setShowAddChildModal(false);
+        return;
+      }
+      if (showAcceptChildModal) {
+        setShowAcceptChildModal(false);
+        return;
+      }
+      if (projectManagerInitialId !== null) {
+        setProjectManagerInitialId(null);
+        return;
+      }
+      if (showSosModal) {
+        setShowSosModal(false);
+        return;
+      }
+      if (showTeamModal) {
+        setShowTeamModal(false);
+        return;
+      }
+      if (showImportModal) {
+        setShowImportModal(false);
+        return;
+      }
+      if (showAddInstructorModal) {
+        setShowAddInstructorModal(false);
+        setAddUserDefaultRole('UCITELJ');
+        return;
+      }
+      if (groupSwapContext) {
+        setGroupSwapContext(null);
+        return;
+      }
+      if (removeInstructorTarget) {
+        setRemoveInstructorTarget(null);
+        return;
+      }
+      if (showShortcutsModal) {
+        setShowShortcutsModal(false);
+        return;
+      }
+      if (showNotificationsModal) {
+        setShowNotificationsModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    showMobileMenu,
+    bulkCheckoutTargets,
+    cashPaymentTarget,
+    handoverTargets,
+    progressTarget,
+    scheduleTarget,
+    detailTargetId,
+    showAddChildModal,
+    showAcceptChildModal,
+    projectManagerInitialId,
+    showSosModal,
+    showTeamModal,
+    showImportModal,
+    showAddInstructorModal,
+    groupSwapContext,
+    removeInstructorTarget,
+    showShortcutsModal,
+    showNotificationsModal,
+  ]);
 
   // Persist DB & language locally (Demo DB is strictly isolated from real/production DB)
   useEffect(() => {
@@ -232,11 +352,10 @@ export default function App() {
       try {
         const nowTs = formatSlovenianTimestamp();
         const queueSnapshot = db.queue;
-        const pushRes = await pushQueueToGoogleSheets(activeConfig, queueSnapshot);
+        const pushRes = await pushQueueToGoogleSheets(activeConfig, queueSnapshot, sessionToken);
         if (!pushRes.ok) {
           const errMsg = pushRes.error || 'Napaka sinhronizacije';
           setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
-          // Always surface write failures so users never think data saved when it did not
           showToast(errMsg, 'error');
           return;
         }
@@ -262,19 +381,25 @@ export default function App() {
                 ...prev,
                 users: mergedUsers,
                 children: pullRes.children!.length > 0 ? pullRes.children! : prev.children,
-              history:
-                pullRes.history!.length > 0
-                  ? pullRes.history!
-                  : pullRes.readOnlyMode
-                    ? prev.history
-                    : prev.history.map((h) => ({ ...h, synced: true })),
-              projects: prev.projects,
-              assignments: prev.assignments,
-              substitutions: prev.substitutions,
-              queue:
-                pushRes.skippedReadOnly || pullRes.readOnlyMode
-                  ? prev.queue
-                  : prev.queue.filter((q) => !pushedIds.has(q.id)),
+                history:
+                  pullRes.history!.length > 0
+                    ? pullRes.history!
+                    : pullRes.readOnlyMode
+                      ? prev.history
+                      : prev.history.map((h) => ({ ...h, synced: true })),
+                projects:
+                  pullRes.projects && pullRes.projects.length > 0
+                    ? pullRes.projects
+                    : prev.projects,
+                assignments:
+                  pullRes.assignments && pullRes.assignments.length > 0
+                    ? pullRes.assignments
+                    : prev.assignments,
+                substitutions: prev.substitutions,
+                queue:
+                  pushRes.skippedReadOnly || pullRes.readOnlyMode
+                    ? prev.queue
+                    : prev.queue.filter((q) => !pushedIds.has(q.id)),
                 lastSyncedAt: nowTs,
               };
             });
@@ -320,7 +445,7 @@ export default function App() {
         setIsSyncing(false);
       }
     },
-    [config, db.queue, isDemoMode, isEffectivelyOnline, lang, showToast, t.syncedSuccessToast],
+    [config, db.queue, isDemoMode, isEffectivelyOnline, lang, sessionToken, showToast, t.syncedSuccessToast],
   );
 
   // Auto-flush offline queue once per unique batch when online (prevents infinite error retry loop)
@@ -385,6 +510,10 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    if (!isDemoMode && sessionToken) {
+      void logoutFromGoogleSheets(config, sessionToken);
+    }
+    setSessionToken(null);
     setCurrentUser(null);
     if (isDemoMode) {
       saveDemoSession(null);
@@ -398,6 +527,7 @@ export default function App() {
       const demoDb = loadDemoDatabase();
       saveDemoModeFlag(true);
       setIsDemoMode(true);
+      setSessionToken(null);
       setDb(demoDb);
       setSyncStatus(null);
       lastAutoSyncKeyRef.current = '';
@@ -907,6 +1037,64 @@ export default function App() {
     );
   };
 
+  const handleUpdateProject = (updated: SkiProject) => {
+    enqueueAndSync(
+      (prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === updated.id ? updated : p)),
+        assignments: prev.assignments.map((a) =>
+          a.projectId === updated.id ? { ...a, location: updated.location } : a,
+        ),
+      }),
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'upsert_project',
+        createdAt: ts,
+        summarySl: `Posodobljen projekt: ${updated.name} (${updated.location})`,
+        summaryEn: `Updated project: ${updated.name} (${updated.location})`,
+        payload: { project: updated, timestamp: ts },
+      }),
+      lang === 'sl'
+        ? `Projekt "${updated.name}" je posodobljen.`
+        : `Project "${updated.name}" updated.`,
+    );
+  };
+
+  const handleDeleteProject = (projectId: string) => {
+    const target = db.projects.find((p) => p.id === projectId);
+    if (!target) return;
+    const fallbackProject = db.projects.find((p) => p.id !== projectId);
+
+    enqueueAndSync(
+      (prev, _eventId, ts) => ({
+        ...prev,
+        projects: prev.projects.filter((p) => p.id !== projectId),
+        assignments: prev.assignments.filter((a) => a.projectId !== projectId),
+        substitutions: prev.substitutions.filter((s) => s.projectId !== projectId),
+        children: prev.children.map((c) =>
+          c.projectId === projectId
+            ? {
+                ...c,
+                projectId: fallbackProject ? fallbackProject.id : '',
+                lastUpdated: ts,
+              }
+            : c,
+        ),
+      }),
+      (eventId, ts) => ({
+        id: eventId,
+        action: 'delete_project',
+        createdAt: ts,
+        summarySl: `Izbrisan projekt: ${target.name}`,
+        summaryEn: `Deleted project: ${target.name}`,
+        payload: { projectId, timestamp: ts },
+      }),
+      lang === 'sl'
+        ? `Projekt "${target.name}" je izbrisan.`
+        : `Project "${target.name}" deleted.`,
+    );
+  };
+
   const handleSaveInstructorProjectDates = (
     instructorId: string,
     project: SkiProject,
@@ -1190,6 +1378,12 @@ export default function App() {
     const target = scheduleTarget;
     setScheduleTarget(null);
 
+    const nextPaymentMethod = updates.paid
+      ? target.paymentMethod === 'NEPLACANO'
+        ? 'NAKAZILO'
+        : target.paymentMethod
+      : 'NEPLACANO';
+
     enqueueAndSync(
       (prev, _eventId, ts) => ({
         ...prev,
@@ -1198,11 +1392,8 @@ export default function App() {
             ? {
                 ...c,
                 ...updates,
-                paymentMethod: updates.paid
-                  ? c.paymentMethod === 'NEPLACANO'
-                    ? 'NAKAZILO'
-                    : c.paymentMethod
-                  : 'NEPLACANO',
+                paymentMethod: nextPaymentMethod,
+                paidAt: updates.paid ? c.paidAt || ts : '',
                 lastUpdated: ts,
               }
             : c,
@@ -1214,7 +1405,13 @@ export default function App() {
         createdAt: ts,
         summarySl: `Urnik: ${target.fullName} (${updates.startTime}–${updates.endTime})`,
         summaryEn: `Schedule: ${target.fullName} (${updates.startTime}–${updates.endTime})`,
-        payload: { childId: target.id, ...updates, timestamp: ts },
+        payload: {
+          childId: target.id,
+          ...updates,
+          paymentMethod: nextPaymentMethod,
+          triggeredBy: activeUserRecord?.fullName || 'Vodja',
+          timestamp: ts,
+        },
       }),
       lang === 'sl' ? 'Urnik otroka je shranjen.' : 'Student schedule saved.',
     );
@@ -1389,7 +1586,7 @@ export default function App() {
         payload: { user: u, timestamp: nowTs },
       }));
 
-      const pushRes = await pushQueueToGoogleSheets(config, userEvents);
+      const pushRes = await pushQueueToGoogleSheets(config, userEvents, sessionToken);
       if (!pushRes.ok) {
         const errMsg = pushRes.error || 'Zapis uporabnikov v Google Sheets ni uspel.';
         setSyncStatus({ tone: 'error', message: errMsg, at: nowTs });
@@ -1421,7 +1618,7 @@ export default function App() {
       isSyncingRef.current = false;
       setIsSyncing(false);
     }
-  }, [config, db.users, isDemoMode, isEffectivelyOnline, lang, showToast]);
+  }, [config, db.users, isDemoMode, isEffectivelyOnline, lang, sessionToken, showToast]);
 
   const handleToggleProductionMode = (enabled: boolean) => {
     const nextConfig: SchoolConfig = { ...config, productionMode: enabled };
@@ -1493,9 +1690,18 @@ export default function App() {
       payload: { user: adminUser, timestamp: ts },
     };
 
+    const projectQueueItem: OfflineQueueItem = {
+      id: `evt_prod_prj_${Date.now()}`,
+      action: 'upsert_project',
+      createdAt: ts,
+      summarySl: `Začetni projekt: ${initialProject.name}`,
+      summaryEn: `Initial project: ${initialProject.name}`,
+      payload: { project: initialProject, timestamp: ts },
+    };
+
     // Prevent the auto-sync effect from racing with our direct push below
     if (nextConfig.gasWebAppUrl.trim() && isEffectivelyOnline) {
-      lastAutoSyncKeyRef.current = queueItem.id;
+      lastAutoSyncKeyRef.current = `${queueItem.id},${projectQueueItem.id}`;
     }
 
     setDb({
@@ -1505,7 +1711,7 @@ export default function App() {
       users: [adminUser],
       children: [],
       history: [],
-      queue: nextConfig.gasWebAppUrl.trim() ? [queueItem] : [],
+      queue: nextConfig.gasWebAppUrl.trim() ? [queueItem, projectQueueItem] : [],
       lastSyncedAt: null,
     });
 
@@ -1517,15 +1723,26 @@ export default function App() {
       isSyncingRef.current = true;
       setIsSyncing(true);
       try {
-        const pushRes = await pushQueueToGoogleSheets(nextConfig, [queueItem]);
+        const pushRes = await pushQueueToGoogleSheets(nextConfig, [queueItem], sessionToken);
         if (pushRes.ok && !pushRes.skippedReadOnly) {
+          // Immediately obtain a server-side session token for the newly bootstrapped admin
+          const authRes = await authenticateWithGoogleSheets(nextConfig, {
+            username: payload.adminUsername,
+            password: payload.adminPassword,
+          });
+          const activeToken = authRes.ok && authRes.sessionToken ? authRes.sessionToken : sessionToken;
+          if (authRes.ok && authRes.sessionToken) {
+            setSessionToken(authRes.sessionToken);
+          }
+          const projRes = await pushQueueToGoogleSheets(nextConfig, [projectQueueItem], activeToken);
+          const syncedIds = new Set([queueItem.id, ...(projRes.ok ? [projectQueueItem.id] : [])]);
           const okMsg =
             lang === 'sl'
               ? `Produkcijska baza pripravljena in administrator ${adminUser.fullName} varno zapisan v Google Sheets!`
               : `Production database ready and administrator ${adminUser.fullName} securely saved to Google Sheets!`;
           setDb((prev) => ({
             ...prev,
-            queue: prev.queue.filter((q) => q.id !== queueItem.id),
+            queue: prev.queue.filter((q) => !syncedIds.has(q.id)),
             lastSyncedAt: ts,
           }));
           setSyncStatus({ tone: 'ok', message: okMsg, at: ts });
@@ -1557,6 +1774,9 @@ export default function App() {
     async (creds: { pin?: string; username?: string; password?: string }) => {
       const res = await authenticateWithGoogleSheets(config, creds);
       if (res.ok && res.user) {
+        if (res.sessionToken) {
+          setSessionToken(res.sessionToken);
+        }
         setDb((prev) => {
           const exists = prev.users.some((u) => u.id === res.user!.id);
           const sanitizedCloudUser: UserAccount = {
@@ -1591,11 +1811,14 @@ export default function App() {
   const handleRemoveInstructor = (
     instructor: UserAccount,
     transferToInstructorId: string | null,
+    unassignOnSnowStatus?: 'Predan staršem' | 'Prijavljen',
   ) => {
     if (!activeUserRecord) return;
     const transferTarget = transferToInstructorId
       ? db.users.find((u) => u.id === transferToInstructorId && u.active) || null
       : null;
+    const offSnowStatus: 'Predan staršem' | 'Prijavljen' =
+      unassignOnSnowStatus || 'Predan staršem';
     setRemoveInstructorTarget(null);
 
     enqueueAndSync(
@@ -1604,7 +1827,6 @@ export default function App() {
           (c) => c.currentInstructorId === instructor.id,
         );
 
-        // Optionally merge outgoing instructor's project dates into replacement instructor (conflict-free)
         let nextAssignments: InstructorProjectAssignment[] = prev.assignments.filter(
           (a) => a.instructorId !== instructor.id,
         );
@@ -1663,14 +1885,20 @@ export default function App() {
               lastUpdated: ts,
             };
           }
+          // Varnostno pravilo: otrok brez učitelja nikoli ne sme ostati v statusu "Na snegu"
+          const wasOnSnow = c.status === 'Na snegu';
           return {
             ...c,
             currentInstructorId: '',
             currentInstructorName: '',
+            status: wasOnSnow ? offSnowStatus : c.status,
+            checkOutTime: wasOnSnow && offSnowStatus === 'Predan staršem' ? ts : c.checkOutTime,
             groupName: lang === 'sl' ? 'Čaka razporeditev' : 'Awaiting assignment',
             lastUpdated: ts,
           };
         });
+
+        const onSnowCount = affectedChildren.filter((c) => c.status === 'Na snegu').length;
 
         const auditEvents: AuditEvent[] = [
           {
@@ -1683,24 +1911,37 @@ export default function App() {
             triggeredBy: activeUserRecord.fullName,
             note: transferTarget
               ? `Učitelj odstranjen; ${affectedChildren.length} otrok prenesenih k ${transferTarget.fullName}`
-              : `Učitelj odstranjen; ${affectedChildren.length} otrok premaknjenih med nerazporejene`,
+              : onSnowCount > 0
+                ? `Učitelj odstranjen; ${affectedChildren.length} otrok premaknjenih med nerazporejene (${onSnowCount} umaknjenih s snega → ${offSnowStatus})`
+                : `Učitelj odstranjen; ${affectedChildren.length} otrok premaknjenih med nerazporejene`,
             eventType: 'POSODOBITEV',
             synced: false,
           },
-          ...affectedChildren.map((c, idx) => ({
-            id: `${eventId}_rm_${idx}`,
-            timestamp: ts,
-            childId: c.id,
-            childName: c.fullName,
-            fromInstructor: instructor.fullName,
-            toInstructor: transferTarget ? transferTarget.fullName : 'Nerazporejeno',
-            triggeredBy: activeUserRecord.fullName,
-            note: transferTarget
-              ? `Prenos ob odstranitvi učitelja (${instructor.fullName})`
-              : `Premik v nerazporejene ob odstranitvi učitelja (${instructor.fullName})`,
-            eventType: 'PREDAJA' as const,
-            synced: false,
-          })),
+          ...affectedChildren.map((c, idx) => {
+            const wasOnSnowUnassigned = !transferTarget && c.status === 'Na snegu';
+            return {
+              id: `${eventId}_rm_${idx}`,
+              timestamp: ts,
+              childId: c.id,
+              childName: c.fullName,
+              fromInstructor: instructor.fullName,
+              toInstructor: transferTarget
+                ? transferTarget.fullName
+                : wasOnSnowUnassigned && offSnowStatus === 'Predan staršem'
+                  ? 'Starši'
+                  : 'Nerazporejeno',
+              triggeredBy: activeUserRecord.fullName,
+              note: transferTarget
+                ? `Prenos ob odstranitvi učitelja (${instructor.fullName})`
+                : wasOnSnowUnassigned
+                  ? `Umik s snega (${offSnowStatus}) in premik v nerazporejene ob odstranitvi učitelja (${instructor.fullName})`
+                  : `Premik v nerazporejene ob odstranitvi učitelja (${instructor.fullName})`,
+              eventType: (wasOnSnowUnassigned && offSnowStatus === 'Predan staršem'
+                ? 'ODDAJA'
+                : 'PREDAJA') as AuditEvent['eventType'],
+              synced: false,
+            };
+          }),
         ];
 
         return {
@@ -1726,6 +1967,7 @@ export default function App() {
           instructorId: instructor.id,
           instructorName: instructor.fullName,
           transferToInstructorId: transferTarget?.id || null,
+          unassignOnSnowStatus: transferTarget ? undefined : offSnowStatus,
           timestamp: ts,
         },
       }),
@@ -1734,8 +1976,8 @@ export default function App() {
           ? `Učitelj ${instructor.fullName} odstranjen, otroci preneseni k ${transferTarget.fullName}.`
           : `Instructor ${instructor.fullName} removed; students transferred to ${transferTarget.fullName}.`
         : lang === 'sl'
-          ? `Učitelj ${instructor.fullName} je odstranjen.`
-          : `Instructor ${instructor.fullName} removed.`,
+          ? `Učitelj ${instructor.fullName} je odstranjen (otroci niso ostali na snegu brez učitelja).`
+          : `Instructor ${instructor.fullName} removed (no students left on snow unassigned).`,
     );
   };
 
@@ -2134,7 +2376,7 @@ export default function App() {
     [activeUserRecord, enqueueAndSync, lang],
   );
 
-  const handleBulkCheckOut = useCallback(
+  const executeBulkCheckOut = useCallback(
     (targets: ChildRecord[]) => {
       if (!activeUserRecord || targets.length === 0) return;
       enqueueAndSync(
@@ -2177,6 +2419,12 @@ export default function App() {
     },
     [activeUserRecord, enqueueAndSync, lang],
   );
+
+  // Always show a confirmation modal before executing End-of-Day Bulk Checkout
+  const handleBulkCheckOut = useCallback((targets: ChildRecord[]) => {
+    if (targets.length === 0) return;
+    setBulkCheckoutTargets(targets);
+  }, []);
 
   const handleQuickTogglePaidTransfer = useCallback(
     (child: ChildRecord) => {
@@ -2224,7 +2472,14 @@ export default function App() {
           summaryEn: nextPaid
             ? `Paid (Transfer): ${child.fullName}`
             : `Unpaid: ${child.fullName}`,
-          payload: { childId: child.id, paid: nextPaid, timestamp: ts },
+          payload: {
+            childId: child.id,
+            paid: nextPaid,
+            paymentMethod: nextPaid ? 'NAKAZILO' : 'NEPLACANO',
+            paidAt: nextPaid ? ts : '',
+            triggeredBy: activeUserRecord.fullName,
+            timestamp: ts,
+          },
         }),
         nextPaid
           ? lang === 'sl'
@@ -2453,18 +2708,63 @@ export default function App() {
     );
   }
 
-  const navItems: { id: ActiveSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = isManager
+  const navItems: {
+    id: ActiveSection;
+    label: string;
+    mobileLabel: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] = isManager
     ? [
-        { id: 'manager', label: t.officeOverview, icon: LayoutDashboard },
-        { id: 'calendar', label: lang === 'sl' ? 'Koledar' : 'Calendar', icon: Calendar },
-        { id: 'payroll', label: lang === 'sl' ? 'Poročila' : 'Reports', icon: Calculator },
-        { id: 'history', label: t.auditHistory, icon: History },
-        { id: 'sheets', label: t.sheetsAndApk, icon: Database },
+        {
+          id: 'manager',
+          label: t.officeOverview,
+          mobileLabel: lang === 'sl' ? 'Pregled' : 'Overview',
+          icon: LayoutDashboard,
+        },
+        {
+          id: 'calendar',
+          label: lang === 'sl' ? 'Koledar' : 'Calendar',
+          mobileLabel: lang === 'sl' ? 'Koledar' : 'Calendar',
+          icon: Calendar,
+        },
+        {
+          id: 'payroll',
+          label: lang === 'sl' ? 'Poročila' : 'Reports',
+          mobileLabel: lang === 'sl' ? 'Poročila' : 'Reports',
+          icon: Calculator,
+        },
+        {
+          id: 'history',
+          label: t.auditHistory,
+          mobileLabel: lang === 'sl' ? 'Dnevnik' : 'History',
+          icon: History,
+        },
+        {
+          id: 'sheets',
+          label: t.sheetsAndApk,
+          mobileLabel: 'Sheets',
+          icon: Database,
+        },
       ]
     : [
-        { id: 'field', label: t.myGroup, icon: Users },
-        { id: 'calendar', label: lang === 'sl' ? 'Koledar' : 'Calendar', icon: Calendar },
-        { id: 'history', label: t.auditHistory, icon: History },
+        {
+          id: 'field',
+          label: t.myGroup,
+          mobileLabel: lang === 'sl' ? 'Skupina' : 'Group',
+          icon: Users,
+        },
+        {
+          id: 'calendar',
+          label: lang === 'sl' ? 'Koledar' : 'Calendar',
+          mobileLabel: lang === 'sl' ? 'Koledar' : 'Calendar',
+          icon: Calendar,
+        },
+        {
+          id: 'history',
+          label: t.auditHistory,
+          mobileLabel: lang === 'sl' ? 'Dnevnik' : 'History',
+          icon: History,
+        },
       ];
 
   const activeDetailChild = detailTargetId
@@ -2587,13 +2887,13 @@ export default function App() {
 
       {/* Main Content Wrapper */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Compact Non-Overflowing Top Bar (Always shows Logout clearly on Desktop + Mobile) */}
-        <header className="sticky top-0 z-30 min-h-12 lg:min-h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-2.5 sm:px-4 lg:px-6 py-1.5 flex items-center justify-between gap-2">
+        {/* Compact Non-Overflowing Top Bar (Zero horizontal overflow on 375px + clear Logout on Mobile & Desktop) */}
+        <header className="sticky top-0 z-30 min-h-12 lg:min-h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-4 lg:px-6 py-1.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="lg:hidden w-6 h-6 rounded-md bg-[#EA580C] flex items-center justify-center shrink-0">
-              <Mountain className="w-3.5 h-3.5 text-white" />
+            <div className="lg:hidden w-7 h-7 rounded-lg bg-[#EA580C] flex items-center justify-center shrink-0">
+              <Mountain className="w-4 h-4 text-white" />
             </div>
-            <span className="lg:hidden font-display font-extrabold text-sm sm:text-base text-[#0B1B2B] truncate hidden sm:inline">
+            <span className="lg:hidden font-display font-extrabold text-sm sm:text-base text-[#0B1B2B] whitespace-nowrap shrink-0">
               {t.appName}
             </span>
             <div className="hidden lg:flex items-center gap-2 min-w-0">
@@ -2606,7 +2906,180 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Mobile Compact Header Controls (< 640px): Connection indicator + Logout + Overflow Menu */}
+          <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSimulateOffline((v) => !v)}
+              aria-label={isEffectivelyOnline ? t.simulateOffline : t.goOnline}
+              title={isEffectivelyOnline ? t.simulateOffline : t.goOnline}
+              className={`min-h-[38px] min-w-[38px] px-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 transition whitespace-nowrap ${
+                isEffectivelyOnline
+                  ? 'bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-amber-100 border-amber-400 text-amber-950'
+              }`}
+            >
+              {isEffectivelyOnline ? (
+                <Wifi className="w-4 h-4 text-[#15803D] shrink-0" />
+              ) : (
+                <WifiOff className="w-4 h-4 text-amber-800 shrink-0" />
+              )}
+              {db.queue.length > 0 && (
+                <span className="font-mono tabular-nums font-extrabold text-[#EA580C]">
+                  {db.queue.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label={t.logout}
+              title={t.logout}
+              className="min-h-[38px] px-2.5 rounded-xl border border-red-200 bg-red-50 text-xs font-extrabold text-red-700 hover:bg-red-600 hover:border-red-600 hover:text-white inline-flex items-center justify-center gap-1 transition whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>{t.logout}</span>
+            </button>
+
+            <div className="relative" ref={mobileMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowMobileMenu((v) => !v)}
+                aria-expanded={showMobileMenu}
+                aria-label={lang === 'sl' ? 'Več možnosti' : 'More options'}
+                title={lang === 'sl' ? 'Več možnosti' : 'More options'}
+                className="relative min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 bg-white text-[#0B1B2B] inline-flex items-center justify-center hover:bg-slate-50 transition"
+              >
+                <MoreVertical className="w-4 h-4 shrink-0" />
+                {isManager && activeAlertCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#EA580C]"
+                  />
+                )}
+              </button>
+
+              {showMobileMenu && (
+                <div className="absolute right-0 mt-1.5 w-60 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-50">
+                  <div className="px-3.5 py-2 border-b border-slate-100">
+                    <div className="text-xs font-extrabold text-[#0B1B2B] truncate">
+                      {activeUserRecord.fullName}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isManager ? t.roleManager : t.roleInstructor}
+                    </div>
+                  </div>
+
+                  {isManager && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileMenu(false);
+                          setShowNotificationsModal(true);
+                        }}
+                        className="w-full min-h-[42px] px-3.5 text-left text-xs font-bold text-[#0B1B2B] hover:bg-slate-50 flex items-center justify-between gap-2"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Bell className={`w-4 h-4 ${activeAlertCount > 0 ? 'text-[#EA580C]' : 'text-slate-500'}`} />
+                          <span>{lang === 'sl' ? 'Obvestila' : 'Alerts'}</span>
+                        </span>
+                        {activeAlertCount > 0 && (
+                          <span className="font-mono font-extrabold text-[#EA580C]">
+                            ({activeAlertCount})
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileMenu(false);
+                          setShowShortcutsModal(true);
+                        }}
+                        className="w-full min-h-[42px] px-3.5 text-left text-xs font-bold text-[#0B1B2B] hover:bg-slate-50 flex items-center gap-2"
+                      >
+                        <Zap className="w-4 h-4 text-[#EA580C]" />
+                        <span>{lang === 'sl' ? 'Bližnjice' : 'Shortcuts'}</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!isEffectivelyOnline || isSyncing}
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      void syncWithCloud(false);
+                    }}
+                    className="w-full min-h-[42px] px-3.5 text-left text-xs font-bold text-[#0B1B2B] hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2"
+                  >
+                    <RefreshCw className={`w-4 h-4 text-slate-600 ${isSyncing ? 'animate-spin' : ''}`} />
+                    <span>{isSyncing ? t.syncing : t.syncNow}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLang((l) => (l === 'sl' ? 'en' : 'sl'));
+                      setShowMobileMenu(false);
+                    }}
+                    className="w-full min-h-[42px] px-3.5 text-left text-xs font-bold text-[#0B1B2B] hover:bg-slate-50 flex items-center justify-between gap-2"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Globe className="w-4 h-4 text-slate-500" />
+                      <span>{lang === 'sl' ? 'Jezik vmesnika' : 'Language'}</span>
+                    </span>
+                    <span className="font-mono font-extrabold text-[#EA580C]">
+                      {lang === 'sl' ? 'SL → EN' : 'EN → SL'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      if (isDemoMode) {
+                        handleExitDemoMode();
+                      } else {
+                        handleEnterDemoMode(true);
+                      }
+                    }}
+                    className="w-full min-h-[42px] px-3.5 text-left text-xs font-bold text-violet-800 hover:bg-violet-50 flex items-center gap-2"
+                  >
+                    <FlaskConical className="w-4 h-4 text-violet-600" />
+                    <span>
+                      {isDemoMode
+                        ? lang === 'sl'
+                          ? 'Zapusti Demo način'
+                          : 'Exit Demo Mode'
+                        : lang === 'sl'
+                          ? 'Vklopi Demo način'
+                          : 'Enter Demo Mode'}
+                    </span>
+                  </button>
+
+                  <PWAInstallButton lang={lang} variant="menu" />
+
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      handleLogout();
+                    }}
+                    className="w-full min-h-[42px] px-3.5 text-left text-xs font-extrabold text-red-700 hover:bg-red-50 flex items-center gap-2"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>{t.logout}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Tablet & Desktop Header Controls (>= 640px) */}
+          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
             {isManager && (
               <>
                 <button
@@ -2644,39 +3117,33 @@ export default function App() {
 
             <PWAInstallButton lang={lang} variant="subtle" />
 
-            {/* Demo Mode Quick Toggle Button (Always Accessible on Desktop + Mobile) */}
-            <button
-              type="button"
-              onClick={() => (isDemoMode ? handleExitDemoMode() : handleEnterDemoMode(true))}
-              title={
-                isDemoMode
-                  ? lang === 'sl'
-                    ? 'Zapusti Demo način in se vrni na prave podatke'
-                    : 'Exit Demo Mode and return to real data'
-                  : lang === 'sl'
+            {/* Demo Mode Quick Launcher (Hidden when Demo banner with Exit button is already active to avoid duplicates) */}
+            {!isDemoMode && (
+              <button
+                type="button"
+                onClick={() => handleEnterDemoMode(true)}
+                aria-label={
+                  lang === 'sl'
                     ? 'Preizkusi aplikacijo z namišljenimi demo podatki'
                     : 'Test the app with mock demo data'
-              }
-              className={`min-h-[36px] px-2 sm:px-2.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
-                isDemoMode
-                  ? 'bg-violet-600 border-violet-600 text-white hover:bg-violet-700'
-                  : 'bg-violet-50 border-violet-200 text-violet-800 hover:bg-violet-100'
-              }`}
-            >
-              <FlaskConical className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {isDemoMode
-                  ? lang === 'sl'
-                    ? 'Demo · Izhod'
-                    : 'Demo · Exit'
-                  : 'Demo'}
-              </span>
-            </button>
+                }
+                title={
+                  lang === 'sl'
+                    ? 'Preizkusi aplikacijo z namišljenimi demo podatki'
+                    : 'Test the app with mock demo data'
+                }
+                className="min-h-[36px] px-2.5 rounded-xl border bg-violet-50 border-violet-200 text-violet-800 hover:bg-violet-100 text-xs font-extrabold inline-flex items-center gap-1.5 transition whitespace-nowrap"
+              >
+                <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                <span>Demo</span>
+              </button>
+            )}
 
             {/* Offline Simulator / Connectivity Toggle */}
             <button
               type="button"
               onClick={() => setSimulateOffline((v) => !v)}
+              aria-label={isEffectivelyOnline ? t.simulateOffline : t.goOnline}
               title={isEffectivelyOnline ? t.simulateOffline : t.goOnline}
               className={`min-h-[36px] px-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
                 isEffectivelyOnline
@@ -2716,45 +3183,54 @@ export default function App() {
             <button
               type="button"
               onClick={() => setLang((l) => (l === 'sl' ? 'en' : 'sl'))}
+              aria-label={lang === 'sl' ? 'Preklopi jezik v angleščino' : 'Switch language to Slovenian'}
+              title={lang === 'sl' ? 'Preklopi jezik (SL / EN)' : 'Switch language (SL / EN)'}
               className="min-h-[36px] px-2 rounded-xl border border-slate-200 bg-white text-xs font-extrabold text-[#0B1B2B] inline-flex items-center gap-1 hover:bg-slate-50 whitespace-nowrap"
             >
               <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span>{lang.toUpperCase()}</span>
             </button>
 
-            {/* Always-Visible High-Contrast Logout Button (Desktop + Mobile) */}
+            {/* Always-Visible High-Contrast Logout Button */}
             <button
               type="button"
               onClick={handleLogout}
               aria-label={t.logout}
               title={t.logout}
-              className="min-h-[36px] px-2.5 sm:px-3 rounded-xl border border-red-200 bg-red-50 text-xs font-extrabold text-red-700 hover:bg-red-600 hover:border-red-600 hover:text-white inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0"
+              className="min-h-[36px] px-3 rounded-xl border border-red-200 bg-red-50 text-xs font-extrabold text-red-700 hover:bg-red-600 hover:border-red-600 hover:text-white inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0"
             >
               <LogOut className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">{t.logout}</span>
+              <span>{t.logout}</span>
             </button>
           </div>
         </header>
 
-        {/* Active Demo Mode Banner */}
+        {/* Active Demo Mode Banner (Single compact bar on mobile, full description on sm+) */}
         {isDemoMode && (
-          <div className="bg-violet-700 text-white px-3 sm:px-4 lg:px-8 py-2 text-xs font-bold flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2">
-              <FlaskConical className="w-4 h-4 shrink-0 text-violet-200" />
-              <span>
+          <div className="bg-violet-700 text-white px-3 sm:px-4 lg:px-8 py-1.5 sm:py-2 text-xs font-bold flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <FlaskConical className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-violet-200" />
+              <span className="sm:hidden truncate">
+                {lang === 'sl' ? 'DEMO NAČIN (testni podatki)' : 'DEMO MODE (mock data)'}
+              </span>
+              <span className="hidden sm:inline">
                 {lang === 'sl'
                   ? 'DEMO NAČIN — testirate z namišljenimi podatki. Vaši pravi podatki in Google Sheets so varno zaščiteni.'
                   : 'DEMO MODE — testing with mock data. Your real database and Google Sheets are safely isolated.'}
               </span>
             </span>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleResetDemoData}
-                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition whitespace-nowrap"
+                aria-label={lang === 'sl' ? 'Ponastavi demo podatke' : 'Reset Demo data'}
+                title={lang === 'sl' ? 'Ponastavi demo podatke' : 'Reset Demo data'}
+                className="px-2 sm:px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition whitespace-nowrap"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{lang === 'sl' ? 'Ponastavi demo' : 'Reset Demo'}</span>
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {lang === 'sl' ? 'Ponastavi demo' : 'Reset Demo'}
+                </span>
               </button>
               <button
                 type="button"
@@ -2900,6 +3376,8 @@ export default function App() {
             <AuditHistoryView
               history={db.history}
               lang={lang}
+              isDemoMode={isDemoMode}
+              queueCount={db.queue.length}
               onOpenChildById={(childId) => {
                 if (db.children.some((c) => c.id === childId)) {
                   setDetailTargetId(childId);
@@ -2940,8 +3418,11 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Tab Bar (56px height) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe">
+      {/* Mobile Fixed Bottom Tab Bar (56px height, concise non-truncating labels at 375px) */}
+      <nav
+        aria-label={lang === 'sl' ? 'Mobilna navigacija' : 'Mobile navigation'}
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
+      >
         <div className={`grid ${isManager ? 'grid-cols-6' : 'grid-cols-4'} h-14`}>
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -2950,13 +3431,14 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveSection(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition ${
-                  active ? 'text-[#EA580C]' : 'text-slate-500'
+                className={`min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[10px] leading-tight font-bold transition ${
+                  active ? 'text-[#EA580C]' : 'text-slate-600'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="truncate max-w-[74px]">{item.label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="whitespace-nowrap">{item.mobileLabel}</span>
               </button>
             );
           })}
@@ -2964,19 +3446,19 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShowSosModal(true)}
-            className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-extrabold text-red-600"
+            className="min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[10px] leading-tight font-extrabold text-red-600"
           >
-            <Siren className="w-5 h-5" />
-            <span>SOS</span>
+            <Siren className="w-5 h-5 shrink-0" />
+            <span className="whitespace-nowrap">SOS</span>
           </button>
         </div>
       </nav>
 
-      {/* Toast Feedback */}
+      {/* Toast Feedback (Elevated cleanly above mobile bottom navigation & safe area) */}
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-20 lg:bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-50 rounded-2xl px-4 py-3.5 text-sm font-bold shadow-xl border ${
+          className={`fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 right-3 left-3 sm:left-auto sm:right-4 sm:max-w-md z-50 rounded-2xl px-4 py-3.5 text-sm font-bold shadow-xl border ${
             toast.tone === 'offline'
               ? 'bg-amber-950 text-amber-50 border-amber-700'
               : toast.tone === 'error'
@@ -3014,15 +3496,30 @@ export default function App() {
         />
       )}
 
+      {bulkCheckoutTargets && (
+        <BulkCheckoutConfirmModal
+          targets={bulkCheckoutTargets}
+          lang={lang}
+          onClose={() => setBulkCheckoutTargets(null)}
+          onConfirm={(targets) => {
+            setBulkCheckoutTargets(null);
+            executeBulkCheckOut(targets);
+          }}
+        />
+      )}
+
       {projectManagerInitialId !== null && (
         <ProjectManagementModal
           projects={db.projects}
           assignments={db.assignments}
           instructors={db.users}
+          childrenList={db.children}
           lang={lang}
           initialProjectId={projectManagerInitialId}
           onClose={() => setProjectManagerInitialId(null)}
           onCreateProject={handleCreateProject}
+          onUpdateProject={handleUpdateProject}
+          onDeleteProject={handleDeleteProject}
           onSaveInstructorProjectDates={handleSaveInstructorProjectDates}
         />
       )}

@@ -29,6 +29,7 @@ interface RemoveInstructorModalProps {
   onConfirmRemove: (
     instructor: UserAccount,
     transferToInstructorId: string | null,
+    unassignOnSnowStatus?: 'Predan staršem' | 'Prijavljen',
   ) => void;
 }
 
@@ -47,6 +48,11 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
     [childrenList, instructor.id],
   );
 
+  const onSnowChildren = useMemo(
+    () => assignedChildren.filter((c) => c.status === 'Na snegu'),
+    [assignedChildren],
+  );
+
   const schedule = useMemo(
     () => getInstructorSchedule(instructor.id, projects, assignments),
     [instructor.id, projects, assignments],
@@ -59,7 +65,6 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
     );
 
     return others.map((candidate) => {
-      // Check across every project where outgoing instructor has children/assignments
       let blockedReasonSl = '';
       let blockedReasonEn = '';
       let allowed = true;
@@ -100,10 +105,14 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
   const [targetInstructorId, setTargetInstructorId] = useState<string>(
     firstAllowed?.candidate.id || '',
   );
+  const [unassignOnSnowStatus, setUnassignOnSnowStatus] = useState<'Predan staršem' | 'Prijavljen'>(
+    'Predan staršem',
+  );
+  const [confirmOffSnow, setConfirmOffSnow] = useState(false);
 
   const canConfirm =
     assignedChildren.length === 0 ||
-    childAction === 'unassign' ||
+    (childAction === 'unassign' && (onSnowChildren.length === 0 || confirmOffSnow)) ||
     (childAction === 'transfer' &&
       Boolean(targetInstructorId) &&
       replacementOptions.some(
@@ -116,11 +125,23 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
       assignedChildren.length > 0 && childAction === 'transfer'
         ? targetInstructorId
         : null;
-    onConfirmRemove(instructor, transferTo);
+    onConfirmRemove(
+      instructor,
+      transferTo,
+      transferTo === null && onSnowChildren.length > 0 ? unassignOnSnowStatus : undefined,
+    );
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0B1B2B]/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div
+      className="fixed inset-0 z-50 bg-[#0B1B2B]/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={lang === 'sl' ? 'Odstrani učitelja' : 'Remove Instructor'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-red-200 bg-red-50/70 flex items-center justify-between gap-3 shrink-0">
@@ -146,7 +167,7 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-extrabold text-sm text-[#0B1B2B]">
@@ -167,6 +188,12 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
                 {lang === 'sl' ? 'Dodeljeni otroci:' : 'Assigned children:'}{' '}
                 <strong className="text-[#0B1B2B]">{assignedChildren.length}</strong>
               </span>
+              {onSnowChildren.length > 0 && (
+                <span className="text-red-700 font-extrabold">
+                  {lang === 'sl' ? 'Trenutno na snegu:' : 'Currently on snow:'}{' '}
+                  {onSnowChildren.length}
+                </span>
+              )}
               <span>
                 {lang === 'sl' ? 'Aktivni projekti:' : 'Active projects:'}{' '}
                 <strong className="text-[#0B1B2B]">{schedule.length}</strong>
@@ -269,15 +296,15 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
                     {replacementOptions.every((o) => !o.allowed) && (
                       <p className="text-[11px] text-red-700 font-semibold">
                         {lang === 'sl'
-                          ? 'Noben drug učitelj ni prost za vse termine — izberi premik v nerazporejene.'
-                          : 'No other instructor is conflict-free for all dates — choose Unassigned instead.'}
+                          ? 'Noben drug učitelj ni prost za vse termine — izberi premik v nerazporejene spodaj.'
+                          : 'No other instructor is conflict-free for all dates — choose Unassigned below.'}
                       </p>
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Option 2: Unassign */}
+              {/* Option 2: Unassign (with mandatory On-Snow safety guard) */}
               <div
                 onClick={() => setChildAction('unassign')}
                 className={`rounded-xl border-2 p-3.5 cursor-pointer transition ${
@@ -305,6 +332,66 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
                     ? 'Otroci ostanejo v istem projektu in jih lahko kasneje razporediš po skupinah.'
                     : 'Children stay in their project and can be reassigned to groups later.'}
                 </p>
+
+                {childAction === 'unassign' && onSnowChildren.length > 0 && (
+                  <div
+                    className="mt-3 ml-6 rounded-xl bg-red-50 border border-red-300 p-3 space-y-2.5 text-xs text-red-950"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-start gap-2 font-extrabold text-red-900">
+                      <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span>
+                        {lang === 'sl'
+                          ? `Varnostna zaščita: ${onSnowChildren.length} ${onSnowChildren.length === 1 ? 'otrok je trenutno NA SNEGU' : 'otroci so trenutno NA SNEGU'}!`
+                          : `Safety guard: ${onSnowChildren.length} ${onSnowChildren.length === 1 ? 'child is' : 'children are'} currently ON SNOW!`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-red-900 leading-relaxed">
+                      {lang === 'sl'
+                        ? `Otrok ne sme ostati v statusu "Na snegu" brez odgovornega učitelja (${onSnowChildren.map((c) => c.fullName).join(', ')}). Prenesite jih k drugemu učitelju zgoraj ali potrdite umik s snega:`
+                        : `No child may stay "On Snow" without an assigned instructor (${onSnowChildren.map((c) => c.fullName).join(', ')}). Reassign them above or confirm moving them off snow:`}
+                    </p>
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setUnassignOnSnowStatus('Predan staršem')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                          unassignOnSnowStatus === 'Predan staršem'
+                            ? 'bg-red-700 border-red-700 text-white'
+                            : 'bg-white border-red-200 text-red-900 hover:bg-red-100'
+                        }`}
+                      >
+                        {lang === 'sl' ? 'Status: Predan staršem' : 'Status: Handed to Parents'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUnassignOnSnowStatus('Prijavljen')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                          unassignOnSnowStatus === 'Prijavljen'
+                            ? 'bg-red-700 border-red-700 text-white'
+                            : 'bg-white border-red-200 text-red-900 hover:bg-red-100'
+                        }`}
+                      >
+                        {lang === 'sl' ? 'Status: Prijavljen (baza)' : 'Status: Registered (base)'}
+                      </button>
+                    </div>
+
+                    <label className="flex items-start gap-2 cursor-pointer pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={confirmOffSnow}
+                        onChange={(e) => setConfirmOffSnow(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-red-600 shrink-0"
+                      />
+                      <span className="font-bold text-red-950">
+                        {lang === 'sl'
+                          ? `Potrjujem, da se teh ${onSnowChildren.length} otrok umakne s snega (${unassignOnSnowStatus === 'Predan staršem' ? 'Predan staršem' : 'Prijavljen'}) in zabeleži v zgodovino.`
+                          : `I confirm moving these ${onSnowChildren.length} student(s) off snow (${unassignOnSnowStatus === 'Predan staršem' ? 'Handed to Parents' : 'Registered'}) and logging the event.`}
+                      </span>
+                    </label>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -317,7 +404,7 @@ export const RemoveInstructorModal: React.FC<RemoveInstructorModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 bg-[#F8FAFC] flex items-center justify-end gap-2 shrink-0">
+        <div className="px-5 py-3.5 border-t border-slate-200 bg-[#F8FAFC] flex items-center justify-end gap-2 shrink-0 pb-safe">
           <button
             type="button"
             onClick={onClose}
